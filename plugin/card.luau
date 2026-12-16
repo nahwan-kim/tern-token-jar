@@ -1,0 +1,186 @@
+--!strict
+type Window = { group: string, slot: string, used_percent: number?, remaining_percent: number?, minutes: number?, resets_at: number? }
+type Snapshot = { owner: string?, collected_at: number, windows: { Window } }
+
+export type Account = { id: string, label: string, status: string, snapshot: Snapshot?, preferred: string? }
+export type State = {
+    title: string, provider: string, enabled: boolean,
+    accounts: { Account }, host: string, index: number, page: number,
+    busy: boolean, refreshAfter: number, issue: string?,
+}
+
+local messages: { [string]: string } = {
+    hidden = "숨김 · 조회 안 함",
+    duplicate = "같은 계정 중복 로그인",
+    discovery_failed = "계정 목록 조회 실패",
+    checking = "조회 중",
+    awaiting_statusline = "Claude Code 상태줄 연결 대기 중",
+    stale = "5분 이상 지난 결과",
+    ok = "최신 결과",
+    unsupported_account = "ChatGPT 계정 필요",
+    unavailable = "한도 미제공",
+    invalid_response = "응답 형식 오류",
+    timed_out = "조회 시간 초과",
+    failed = "조회 실패",
+    package_error = "수집기 파일·권한 확인",
+    profile_permissions = "로그인 폴더·파일 권한 확인",
+}
+
+local card = { perPage = 4 }
+
+local function message(state: State, status: string): string
+    if state.provider == "claude" then
+        if status == "ok" then return "상태줄 수신 완료" end
+        if status == "unavailable" then return "상태줄에 유효한 한도 없음" end
+        if status == "profile_permissions" then return "저장된 한도 파일 권한 확인" end
+    end
+    if status == "missing_cli" then return (if state.provider == "antigravity" then "agy" else state.title) .. " CLI 없음" end
+    if state.provider == "grok" and status == "failed" then return "Grok 실행 상태·버전 확인" end
+    if status == "login_required" then return state.title .. " 로그인 필요" end
+    return messages[status]
+end
+
+local function percent(w: Window): string
+    if w.used_percent then return tostring(w.used_percent) .. "%" end
+    local n = w.remaining_percent
+    if not n then return "미제공" end
+    if n > 0 and n < 0.1 then return "<0.1%" end
+    if n < 100 and n > 99.9 then return ">99.9%" end
+    return tostring(math.round(n * 10) / 10) .. "%"
+end
+
+function card.key(w: Window): string
+    return w.group .. ":" .. w.slot
+end
+
+local function period(w: Window): string
+    local m = w.minutes
+    if not m and w.slot == "plan" then return "요금제" end
+    if not m then return if w.slot == "primary" then "기본" elseif w.slot == "secondary" then "추가" else "기타" end
+    if m == 10080 then return "주간" end
+    if m % 1440 == 0 then return tostring(m / 1440) .. "일" end
+    if m % 60 == 0 then return tostring(m / 60) .. "시간" end
+    return tostring(m) .. "분"
+end
+
+local function stamp(t: number): string
+    local ok, text = pcall(function() return os.date("%m/%d %H:%M", t) end)
+    return if ok and type(text) == "string" then text else "시각 미제공"
+end
+
+local function representative(account: Account): Window?
+    local data = account.snapshot
+    if not data then return nil end
+    for _, w in data.windows do
+        if card.key(w) == account.preferred then return w end
+    end
+    return data.windows[1]
+end
+
+local function summary(state: State, name: string): WidgetView
+    local count = #state.accounts
+    if count == 0 then return { text = name .. (if state.issue then " · —" else " · …") } end
+
+    -- Keep the bar on one visible account, even while the card manages a hidden one.
+    local index: number? = nil
+    for i, candidate in state.accounts do
+        if candidate.status == "hidden" or candidate.status == "duplicate" then continue end
+        index = index or i
+        if i == state.index then index = i; break end
+    end
+    if not index then return { text = name .. " · 숨김" } end
+    local account = state.accounts[index]
+    local prefix = if count > 1 then string.format("%s %d/%d ", name, index, count) else name .. " "
+    local w = representative(account)
+    if account.status == "checking" then return { text = prefix .. "…" } end
+    if not w then return { text = prefix .. "—" } end
+    if account.status ~= "ok" then return { text = prefix .. "이전 결과" } end
+    if count == 1 then
+        prefix ..= (if state.provider == "antigravity" then w.group .. " " else "") .. period(w) .. " "
+    end
+    local n = w.used_percent or w.remaining_percent
+    local direction = if w.used_percent then " 사용" elseif w.remaining_percent then " 남음" else ""
+    return { text = prefix .. percent(w) .. direction, value = if n then n / 100 else nil }
+end
+
+local function controls(state: State, account: Account, rows: { WidgetCardRow })
+    local count = #state.accounts
+    local buttons: { WidgetCardButton } = {}
+    if count > 1 then
+        table.insert(buttons, { id = "prev", label = "이전" })
+        table.insert(buttons, { id = "next", label = "다음" })
+    end
+    if not state.busy then
+        table.insert(buttons, { id = "toggle", label = if account.status == "hidden" then "표시" else "숨기기" })
+    end
+    table.insert(rows, { id = account.id, label = "계정", text = account.label, actions = buttons })
+    if count > 1 then
+        local moves: { WidgetCardButton } = {}
+        if state.index > 1 then table.insert(moves, { id = "up", label = "앞으로" }) end
+        if state.index < count then table.insert(moves, { id = "down", label = "뒤로" }) end
+        table.insert(rows, { id = "order:" .. account.id, label = "순서", text = tostring(state.index) .. " / " .. tostring(count), actions = moves })
+    end
+    table.insert(rows, { label = "상태", text = message(state, account.status),
+        tone = if account.status == "ok" then "ok" elseif account.status == "checking" or account.status == "hidden" then "muted" else "warn" })
+end
+
+function card.render(state: State): WidgetView
+    local name = if state.provider == "antigravity" then "AGY" else state.title
+    if not state.enabled then
+        local inactive: { WidgetCardRow } = {
+            { label = "호스트 " .. state.host, text = state.title },
+            { id = "service", text = if state.provider == "claude" then "상태줄 사용률 표시" elseif state.provider == "grok" then "Grok 요금제 잔여율 확인" else "agy로 잔여 한도 확인",
+                actions = { { id = "enable", label = if state.provider == "claude" then "표시 켜기" else "조회 켜기" } } },
+        }
+        return { text = name .. " · 꺼짐", card = inactive }
+    end
+    local view = summary(state, name)
+    local rows: { WidgetCardRow } = {
+        { id = "status", label = "호스트 " .. state.host, text = state.title,
+          actions = if not state.busy and tern.now() >= state.refreshAfter then { { id = "refresh", label = if state.provider == "claude" then "다시 읽기" else "새로고침" } } else nil },
+    }
+    view.card = rows
+    if state.provider == "claude" and not state.busy then
+        table.insert(rows, { id = "service", text = "상태줄 · 30초마다 확인", actions = { { id = "disable", label = "표시 끄기" } } })
+    elseif state.provider ~= "codex" and not state.busy then
+        table.insert(rows, { id = "service", label = "자동 조회", text = "켜짐", actions = { { id = "disable", label = "조회 끄기" } } })
+    end
+    if state.issue then table.insert(rows, { text = message(state, state.issue), tone = "warn" }) end
+    local account = state.accounts[state.index]
+    if not account then
+        if state.issue == "awaiting_statusline" then
+            table.insert(rows, { text = "statusLine 명령을 설정하세요." })
+            table.insert(rows, { text = if tern.runtime.os == "windows" then "collector.exe claude-statusline" else "collector claude-statusline" })
+            table.insert(rows, { text = "첫 응답 후 한도가 표시됩니다.", tone = "muted" })
+        end
+        if not state.issue then table.insert(rows, { text = if state.busy then "계정 확인 중" else "다음 조회 대기 중" }) end
+        return view
+    end
+    controls(state, account, rows)
+    local data = account.snapshot
+    if not data then return view end
+    local current = account.status == "ok"
+    local selected = representative(account)
+    local page, perPage = state.page, card.perPage
+    table.insert(rows, { label = if state.provider == "claude" then "수신" elseif current then "확인" else "이전 결과", text = stamp(data.collected_at) .. " · 호스트 시각" })
+    local count = #data.windows
+    local first = (page - 1) * perPage + 1
+    for index = first, math.min(count, first + perPage - 1) do
+        local w = data.windows[index]
+        local group = w.group:gsub("^Group (%x%x%x%x%x%x).*$", "그룹 %1")
+        table.insert(rows, {
+            id = account.id .. ":" .. card.key(w), label = group .. " · " .. period(w),
+            text = percent(w) .. (if w.used_percent then " 사용" elseif w.remaining_percent then " 남음" else "") .. (if selected == w then " · 대표" else ""),
+            tone = if selected == w then "accent" else nil,
+            actions = if selected ~= w and current then { { id = "select", label = "대표로" } } else nil,
+        })
+        table.insert(rows, { label = "초기화", text = if w.resets_at then stamp(w.resets_at) else "시각 미제공", tone = "muted" })
+    end
+    if count > perPage then
+        table.insert(rows, { id = "pages:" .. account.id, text = tostring(page) .. " / " .. tostring(math.ceil(count / perPage)),
+            actions = { { id = "more", label = "다음 한도" } } })
+    end
+    return view
+end
+
+return card

@@ -1,0 +1,37 @@
+name: Native collectors
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  native:
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin }
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and exercise the native release
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "stable-$TARGET" --profile minimal
+          export RUSTUP_TOOLCHAIN="stable-$TARGET"
+          cargo fetch --manifest-path collector/Cargo.toml --locked --target "$TARGET"
+          bash package.sh "$TARGET" packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: packages/*.tar.gz
+          if-no-files-found: error

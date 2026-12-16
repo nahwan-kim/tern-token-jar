@@ -1,0 +1,5 @@
+/collector/target/
+/plugin/collector
+/plugin/collector.exe
+/plugin/collector.sha256
+/packages/
