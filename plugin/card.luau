@@ -43,9 +43,12 @@ local function message(state: State, status: string): string
     return messages[status]
 end
 
-local function percent(w: Window): string
-    if w.used_percent then return tostring(w.used_percent) .. "%" end
-    local n = w.remaining_percent
+local function remaining(w: Window): number?
+    -- Subtract in tenths so 99.9% used leaves 0.1%, not a value just below it.
+    return if w.used_percent then (1000 - w.used_percent * 10) / 10 else w.remaining_percent
+end
+
+local function percent(n: number?): string
     if not n then return "미제공" end
     if n > 0 and n < 0.1 then return "<0.1%" end
     if n < 100 and n > 99.9 then return ">99.9%" end
@@ -80,41 +83,56 @@ local function representative(account: Account): Window?
     return data.windows[1]
 end
 
-local function summary(state: State, name: string): WidgetView
-    local count = #state.accounts
-    if count == 0 then return { text = name .. (if state.issue then " · —" else " · …") } end
-
-    -- Keep the bar on one visible account, even while the card manages a hidden one.
-    local index: number? = nil
-    for i, candidate in state.accounts do
-        if candidate.status == "hidden" or candidate.status == "duplicate" then continue end
-        index = index or i
-        if i == state.index then index = i; break end
+local function summary(state: State): WidgetView
+    if #state.accounts == 0 then return { text = if state.issue then "—" else "…" } end
+    local values: { string } = {}
+    local gauge: number? = nil
+    for _, account in state.accounts do
+        if account.status == "hidden" or account.status == "duplicate" then continue end
+        local w = representative(account)
+        local n = if w then remaining(w) else nil
+        if account.status == "checking" then
+            table.insert(values, "…")
+        elseif not n then
+            table.insert(values, "—")
+        elseif account.status ~= "ok" then
+            table.insert(values, "이전 " .. percent(n))
+        else
+            table.insert(values, percent(n))
+            gauge = n / 100
+        end
     end
-    if not index then return { text = name .. " · 숨김" } end
-    local account = state.accounts[index]
-    local prefix = if count > 1 then string.format("%s %d/%d ", name, index, count) else name .. " "
-    local w = representative(account)
-    if account.status == "checking" then return { text = prefix .. "…" } end
-    if not w then return { text = prefix .. "—" } end
-    if account.status ~= "ok" then return { text = prefix .. "이전 결과" } end
-    prefix ..= (if state.provider == "antigravity" then w.group .. " " else "") .. period(w) .. " "
-    local n = w.used_percent or w.remaining_percent
-    local direction = if w.used_percent then " 사용" elseif w.remaining_percent then " 남음" else ""
-    return { text = prefix .. percent(w) .. direction, value = if n then n / 100 else nil }
+    return { text = if #values == 0 then "숨김" else table.concat(values, " · "),
+        value = if #values == 1 then gauge else nil }
 end
 
 local function controls(state: State, account: Account, rows: { WidgetCardRow })
     local count = #state.accounts
-    local buttons: { WidgetCardButton } = {}
     if count > 1 then
-        table.insert(buttons, { id = "prev", label = "이전" })
-        table.insert(buttons, { id = "next", label = "다음" })
+        -- Tern keeps 32 rows, including the selected account's controls and limits.
+        local pageSize = 15
+        local first = math.floor((state.index - 1) / pageSize) * pageSize + 1
+        local last = math.min(first + pageSize - 1, count)
+        for i = first, last do
+            local item = state.accounts[i]
+            local w = representative(item)
+            local n = if w then remaining(w) else nil
+            table.insert(rows, { id = "detail:" .. item.id, label = item.label,
+                text = if item.status ~= "ok" then message(state, item.status) elseif w and n then period(w) .. " · " .. percent(n) .. " 남음" else "미제공",
+                tone = if i == state.index then "accent" else nil,
+                actions = if i ~= state.index then { { id = "detail", label = "상세" } } else nil })
+        end
+        if count > pageSize then
+            local target = state.accounts[last % count + 1]
+            table.insert(rows, { id = "detail:" .. target.id, text = string.format("%d～%d / %d", first, last, count),
+                actions = { { id = "detail", label = "다음 목록" } } })
+        end
     end
+    local buttons: { WidgetCardButton } = {}
     if not state.busy then
         table.insert(buttons, { id = "toggle", label = if account.status == "hidden" then "표시" else "숨기기" })
     end
-    table.insert(rows, { id = account.id, label = "계정", text = account.label, actions = buttons })
+    table.insert(rows, { id = account.id, label = "상세", text = account.label, actions = buttons })
     if count > 1 then
         local moves: { WidgetCardButton } = {}
         if state.index > 1 then table.insert(moves, { id = "up", label = "앞으로" }) end
@@ -130,14 +148,14 @@ function card.render(state: State): WidgetView
     if not state.enabled then
         local inactive: { WidgetCardRow } = {
             { label = "호스트 " .. state.host, text = state.title },
-            { id = "service", text = if state.provider == "claude" then "상태줄 사용률 표시" elseif state.provider == "grok" then "Grok 요금제 잔여율 확인" else "agy로 잔여 한도 확인",
+            { id = "service", text = if state.provider == "claude" then "상태줄에서 잔여율 계산" elseif state.provider == "grok" then "Grok 요금제 잔여율 확인" else "agy로 잔여 한도 확인",
                 actions = { { id = "enable", label = if state.provider == "claude" then "표시 켜기" else "조회 켜기" } } },
         }
         return { text = name .. " · 꺼짐", card = inactive }
     end
-    local view = summary(state, name)
+    local view = summary(state)
     local rows: { WidgetCardRow } = {
-        { id = "status", label = "호스트 " .. state.host, text = state.title,
+        { id = "status", label = "호스트 " .. state.host, text = state.title .. " 잔여량",
           actions = if not state.busy and tern.now() >= state.refreshAfter then { { id = "refresh", label = if state.provider == "claude" then "다시 읽기" else "새로고침" } } else nil },
     }
     view.card = rows
@@ -168,10 +186,11 @@ function card.render(state: State): WidgetView
     local first = (page - 1) * perPage + 1
     for index = first, math.min(count, first + perPage - 1) do
         local w = data.windows[index]
+        local n = remaining(w)
         local group = w.group:gsub("^Group (%x%x%x%x%x%x).*$", "그룹 %1")
         table.insert(rows, {
             id = account.id .. ":" .. card.key(w), label = group .. " · " .. period(w),
-            text = percent(w) .. (if w.used_percent then " 사용" elseif w.remaining_percent then " 남음" else "") .. (if selected == w then " · 대표" else ""),
+            text = percent(n) .. (if n then " 남음" else "") .. (if selected == w then " · 대표" else ""),
             tone = if selected == w then "accent" else nil,
             actions = if selected ~= w and current then { { id = "select", label = "대표로" } } else nil,
         })

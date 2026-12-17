@@ -13,7 +13,7 @@ if not host then
     tern.kv.set("host", host)
 end
 
-local function register(provider: string, title: string, settingsKey: string, enabledKey: string?)
+local function register(provider: string, title: string, icon: string, settingsKey: string, enabledKey: string?)
     local remaining = provider == "antigravity" or provider == "grok"
     local claude = provider == "claude"
     local prefs: Settings = tern.kv.get(settingsKey) or { order = {}, hidden = {}, preferred = {} }
@@ -128,8 +128,8 @@ local function register(provider: string, title: string, settingsKey: string, en
     local styles: { WidgetStyle } = { "text", "bar", "ring" }
     tern.chrome.widget(provider, {
         name = "Token Jar · " .. title,
-        description = if claude then "Claude Code 상태줄에서 받은 5시간·주간 사용률을 표시합니다."
-            elseif remaining then "계정별 잔여량과 초기화 시각을 보고 표시 순서를 설정합니다." else "계정별 사용률과 초기화 시각을 보고 표시 순서를 설정합니다.",
+        icon = icon,
+        description = "계정별 잔여율을 나란히 표시합니다. 카드에서 한도와 초기화 시각을 확인하세요.",
         styles = styles,
         render = function() return card.render(state) end,
     })
@@ -162,9 +162,13 @@ local function register(provider: string, title: string, settingsKey: string, en
         local account = accounts[index]
         if not account then return end
         local id, data = account.id, account.snapshot
-        if ev.row == id and (ev.act == "next" or ev.act == "prev") then
-            state.index = (index - 1 + (if ev.act == "next" then 1 else -1)) % #accounts + 1
-            state.page = 1
+        if ev.act == "detail" then
+            for i, item in accounts do
+                if ev.row == "detail:" .. item.id then
+                    state.index, state.page = i, 1
+                    break
+                end
+            end
         elseif ev.row == id and ev.act == "toggle" and not state.busy then
             local hide = not prefs.hidden[id]
             rejectedUntil[id] = nil
@@ -207,7 +211,7 @@ local function register(provider: string, title: string, settingsKey: string, en
     refresh()
 end
 
-register("codex", "Codex", "accounts", nil)
-register("antigravity", "Antigravity", "agyAccounts", "agyEnabled")
-register("claude", "Claude", "claudeAccounts", "claudeEnabled")
-register("grok", "Grok", "grokAccounts", "grokEnabled")
+register("codex", "Codex", "provider-openai", "accounts", nil)
+register("antigravity", "Antigravity", "provider-google-antigravity", "agyAccounts", "agyEnabled")
+register("claude", "Claude", "app-claude", "claudeAccounts", "claudeEnabled")
+register("grok", "Grok", "provider-xai", "grokAccounts", "grokEnabled")
