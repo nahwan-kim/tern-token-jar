@@ -1,6 +1,6 @@
 # Token Jar for Tern (`v0.1.0-beta.1`)
 
-Tern 호스트 위젯에서 Codex, Claude, Antigravity, Grok의 한도 상태를 확인하는 비공개 베타 플러그인입니다. Rust, Swift나 별도의 Token Jar 앱을 설치할 필요 없이 공식 CLI에 로그인한 계정으로 사용합니다.
+Token Jar for Tern은 네 AI 서비스의 한도와 초기화 시각을 Tern 호스트 위젯에 보여 주는 공개 베타 플러그인입니다. Rust나 Swift, 별도의 Token Jar 앱은 설치하지 않아도 됩니다.
 
 ## 사용량과 남은 양
 
@@ -19,7 +19,7 @@ Tern 호스트 위젯에서 Codex, Claude, Antigravity, Grok의 한도 상태를
 
 ### GitHub에서 한 줄로 설치하기
 
-Git이 설치되어 있고 비공개 저장소를 HTTPS로 읽을 권한이 있어야 합니다. Tern은 Git 인증을 묻지 않으므로 먼저 터미널에서 인증을 마치세요.
+터미널에서 `tern`과 `git`을 실행할 수 있으면 GitHub 로그인 없이 설치할 수 있습니다. 사용량을 보려면 각 서비스의 공식 CLI에 로그인하세요.
 
 설치하면 위젯을 추가하기 전부터 Codex 사용량을 조회합니다. 압축판에서 전환하면 Claude `statusLine`의 수집기 경로가 바뀝니다. 아래 Claude 설정을 확인하세요.
 
@@ -31,7 +31,7 @@ tern plugin install github.com/nahwan-kim/tern-token-jar
 
 저장소 전체와 수집기 6개가 함께 설치됩니다. 플러그인은 호스트의 운영체제와 CPU에 맞는 수집기를 고르고 실행 파일 형식과 SHA-256을 확인합니다. macOS 바이너리는 Developer ID 서명과 공증이 되어 있지 않으므로, 보안 기능에 막히면 진행을 멈추세요.
 
-확인을 마치면 수동 설치는 건너뛰고 **Tern에 위젯 추가하기**로 바로 넘어가세요.
+확인을 마치면 수동 설치는 건너뛰고 [Tern에 위젯 추가하기](#tern에-위젯-추가하기)로 넘어가세요.
 
 ## 압축 파일로 수동 설치하기
 

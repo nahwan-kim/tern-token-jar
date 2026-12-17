@@ -40,7 +40,7 @@ jobs:
           if-no-files-found: error
 
   prerelease:
-    if: github.event_name == 'push' && github.event.created && github.event.repository.private
+    if: github.event_name == 'push' && github.event.created && github.ref_type == 'tag' && github.repository == 'nahwan-kim/tern-token-jar'
     needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -79,5 +79,5 @@ jobs:
           [[ ${#archives[@]} == 6 ]]
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
             --title "Token Jar for Tern $GITHUB_REF_NAME" \
-            --notes "Tern 위젯에서 Codex·Claude 사용률과 Antigravity·Grok 잔여율을 확인하는 비공개 베타입니다. 운영체제와 CPU에 맞는 압축 파일 한 개와 SHA256SUMS를 받으세요. [설치 및 계정 설정](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)" \
+            --notes "Tern 위젯에서 Codex·Claude 사용률과 Antigravity·Grok 잔여율을 확인하는 공개 베타입니다. 직접 설치할 때는 운영체제와 CPU에 맞는 압축 파일 한 개와 SHA256SUMS를 받으세요. [설치 및 계정 설정](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)" \
             "${archives[@]}" SHA256SUMS
