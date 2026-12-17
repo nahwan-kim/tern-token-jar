@@ -1,6 +1,6 @@
-# Token Jar for Tern (`v0.1.0-beta.4`)
+# Token Jar for Tern (`v0.1.0`)
 
-Token Jar for Tern은 네 AI 서비스의 한도와 초기화 시각을 Tern 호스트 위젯에 보여 주는 공개 베타 플러그인입니다. Rust나 Swift, 별도의 Token Jar 앱은 설치하지 않아도 됩니다.
+Token Jar for Tern은 네 AI 서비스의 한도와 초기화 시각을 Tern 호스트 위젯에 보여 주는 플러그인입니다. Rust나 Swift, 별도의 Token Jar 앱은 설치하지 않아도 됩니다.
 
 ## 사용량과 남은 양
 
@@ -9,9 +9,9 @@ Token Jar for Tern은 네 AI 서비스의 한도와 초기화 시각을 Tern 호
 - **사용량(%)**: Codex, Claude
 - **남은 양(%)**: Antigravity, Grok
 
-## 베타 한계와 개인정보
+## 검증 범위와 개인정보
 
-- **테스트 범위**: macOS의 Tern `0.9.58`에서만 동작을 확인했습니다. Windows와 Linux에서는 실제 Tern 계정으로 테스트하지 않았습니다.
+- **테스트 범위**: macOS의 Tern `0.9.58`에서 Codex, Claude, Antigravity의 실계정 사용량을 확인했습니다. Windows와 Linux에서는 가상 계정으로 수집기를 검증했습니다. 두 운영체제의 Tern에서 실계정 조회와 MacBook의 잠자기 복귀 후 자동 갱신은 확인하지 못했습니다.
 - **인증 정보 없음**: 이미 로그인된 공식 CLI만 사용하며, 플러그인에 계정 정보나 인증 키를 따로 넣지 않습니다.
 - **로컬 데이터 최소화**: Claude 연동 폴더(`~/.tern-token-jar-claude`)에는 사용량(%), 초기화 시각, 수신 시각만 저장합니다. 대화 내용이나 인증 정보는 저장하지 않습니다.
 
@@ -27,7 +27,7 @@ Token Jar for Tern은 네 AI 서비스의 한도와 초기화 시각을 Tern 호
 tern plugin install github.com/nahwan-kim/tern-token-jar
 ```
 
-설치한 뒤 `tern plugin list`에 `token-jar 0.1.0-beta.4`가 나오는지 확인하세요. 기존 설치를 교체해 업데이트할 때만 `--force`를 붙입니다.
+설치한 뒤 `tern plugin list`에 `token-jar 0.1.0`이 나오는지 확인하세요. 기존 설치를 교체해 업데이트할 때만 `--force`를 붙입니다.
 
 저장소 전체와 수집기 6개가 함께 설치됩니다. 플러그인은 호스트의 운영체제와 CPU에 맞는 수집기를 고르고 실행 파일 형식과 SHA-256을 확인합니다. macOS 바이너리는 Developer ID 서명과 공증이 되어 있지 않으므로, 보안 기능에 막히면 진행을 멈추세요.
 
@@ -37,7 +37,7 @@ tern plugin install github.com/nahwan-kim/tern-token-jar
 
 ### 1. 내 환경 확인하고 파일 받기
 
-[GitHub Releases](https://github.com/nahwan-kim/tern-token-jar/releases/tag/v0.1.0-beta.4)의 `v0.1.0-beta.4`에서 내 환경에 맞는 **압축 파일 1개**와 `SHA256SUMS`를 새 폴더에 받으세요. `Source code` 파일은 받지 마세요.
+[GitHub Releases](https://github.com/nahwan-kim/tern-token-jar/releases/tag/v0.1.0)의 `v0.1.0`에서 내 환경에 맞는 **압축 파일 1개**와 `SHA256SUMS`를 새 폴더에 받으세요. `Source code` 파일은 받지 마세요.
 
 터미널이나 PowerShell에서 아래 명령으로 운영체제와 아키텍처를 확인합니다.
 
@@ -92,7 +92,7 @@ tar -xzf .\token-jar-Windows-AMD64.tar.gz
 tern plugin install .\token-jar\Windows-AMD64
 ```
 
-설치 후 `tern plugin list`에서 `token-jar 0.1.0-beta.4`를 확인하세요.
+설치 후 `tern plugin list`에서 `token-jar 0.1.0`을 확인하세요.
 
 - 업데이트할 때만 새 패키지의 설치 명령 맨 뒤에 `--force`를 붙이세요. 기존 설치본을 교체합니다.
 - 삭제하려면 먼저 Claude 상태줄에서 수집기 호출을 제거한 뒤 `tern plugin remove token-jar`를 실행하세요.
@@ -129,7 +129,7 @@ macOS와 Linux에서는 `agy`와 `grok`을 `~/.local/bin`, `/opt/homebrew/bin`, 
 
 - 위젯에서 `조회 켜기`를 눌러 직접 켜며, `grok usage --json`으로 조회해 성공 시 5분마다 새로 고칩니다.
 - 기본 폴더 `~/.grok`, `GROK_HOME`으로 지정한 절대 경로, `~/.grok-work` 같은 별도 로그인 폴더를 찾습니다.
-- 공식 CLI에서 요금제 한도를 반환하지 않으면 잔여율을 표시할 수 없습니다. 이번 베타에서는 Grok 실계정 잔여율을 확인하지 못했습니다.
+- 공식 CLI에서 요금제 한도를 반환하지 않으면 잔여율을 표시할 수 없습니다. Grok 실계정 잔여율을 확인하지 못했습니다.
 
 ### Claude (사용량 %)
 
