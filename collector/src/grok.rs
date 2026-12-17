@@ -114,5 +114,9 @@ pub(super) async fn collect(
     {
         return Err(Failure::LoginRequired);
     }
+    // The CLI can decline a plan report and direct the user to interactive /usage instead.
+    if error.contains("`grok usage` can't show your plan's usage here") {
+        return Err(Failure::Unavailable);
+    }
     Err(Failure::Failed)
 }
