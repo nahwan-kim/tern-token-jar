@@ -34,7 +34,10 @@ local function message(state: State, status: string): string
         if status == "unavailable" then return "상태줄에 유효한 한도 없음" end
         if status == "profile_permissions" then return "저장된 한도 파일 권한 확인" end
     end
-    if status == "missing_cli" then return (if state.provider == "antigravity" then "agy" else state.title) .. " CLI 없음" end
+    if status == "missing_cli" then
+        local cli = if state.provider == "antigravity" then "agy" else state.title
+        return cli .. " CLI 없음 · 설치 경로 확인"
+    end
     if state.provider == "grok" and status == "failed" then return "Grok 실행 상태·버전 확인" end
     if status == "login_required" then return state.title .. " 로그인 필요" end
     return messages[status]
@@ -95,9 +98,7 @@ local function summary(state: State, name: string): WidgetView
     if account.status == "checking" then return { text = prefix .. "…" } end
     if not w then return { text = prefix .. "—" } end
     if account.status ~= "ok" then return { text = prefix .. "이전 결과" } end
-    if count == 1 then
-        prefix ..= (if state.provider == "antigravity" then w.group .. " " else "") .. period(w) .. " "
-    end
+    prefix ..= (if state.provider == "antigravity" then w.group .. " " else "") .. period(w) .. " "
     local n = w.used_percent or w.remaining_percent
     local direction = if w.used_percent then " 사용" elseif w.remaining_percent then " 남음" else ""
     return { text = prefix .. percent(w) .. direction, value = if n then n / 100 else nil }

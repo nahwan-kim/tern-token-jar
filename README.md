@@ -1,4 +1,4 @@
-# Token Jar for Tern (`v0.1.0-beta.3`)
+# Token Jar for Tern (`v0.1.0-beta.4`)
 
 Token Jar for Tern은 네 AI 서비스의 한도와 초기화 시각을 Tern 호스트 위젯에 보여 주는 공개 베타 플러그인입니다. Rust나 Swift, 별도의 Token Jar 앱은 설치하지 않아도 됩니다.
 
@@ -27,7 +27,7 @@ Token Jar for Tern은 네 AI 서비스의 한도와 초기화 시각을 Tern 호
 tern plugin install github.com/nahwan-kim/tern-token-jar
 ```
 
-설치한 뒤 `tern plugin list`에 `token-jar 0.1.0-beta.3`가 나오는지 확인하세요. 기존 설치를 교체해 업데이트할 때만 `--force`를 붙입니다.
+설치한 뒤 `tern plugin list`에 `token-jar 0.1.0-beta.4`가 나오는지 확인하세요. 기존 설치를 교체해 업데이트할 때만 `--force`를 붙입니다.
 
 저장소 전체와 수집기 6개가 함께 설치됩니다. 플러그인은 호스트의 운영체제와 CPU에 맞는 수집기를 고르고 실행 파일 형식과 SHA-256을 확인합니다. macOS 바이너리는 Developer ID 서명과 공증이 되어 있지 않으므로, 보안 기능에 막히면 진행을 멈추세요.
 
@@ -37,7 +37,7 @@ tern plugin install github.com/nahwan-kim/tern-token-jar
 
 ### 1. 내 환경 확인하고 파일 받기
 
-[GitHub Releases](https://github.com/nahwan-kim/tern-token-jar/releases/tag/v0.1.0-beta.3)의 `v0.1.0-beta.3`에서 내 환경에 맞는 **압축 파일 1개**와 `SHA256SUMS`를 새 폴더에 받으세요. `Source code` 파일은 받지 마세요.
+[GitHub Releases](https://github.com/nahwan-kim/tern-token-jar/releases/tag/v0.1.0-beta.4)의 `v0.1.0-beta.4`에서 내 환경에 맞는 **압축 파일 1개**와 `SHA256SUMS`를 새 폴더에 받으세요. `Source code` 파일은 받지 마세요.
 
 터미널이나 PowerShell에서 아래 명령으로 운영체제와 아키텍처를 확인합니다.
 
@@ -92,7 +92,7 @@ tar -xzf .\token-jar-Windows-AMD64.tar.gz
 tern plugin install .\token-jar\Windows-AMD64
 ```
 
-설치 후 `tern plugin list`에서 `token-jar 0.1.0-beta.3`를 확인하세요.
+설치 후 `tern plugin list`에서 `token-jar 0.1.0-beta.4`를 확인하세요.
 
 - 업데이트할 때만 새 패키지의 설치 명령 맨 뒤에 `--force`를 붙이세요. 기존 설치본을 교체합니다.
 - 삭제하려면 먼저 Claude 상태줄에서 수집기 호출을 제거한 뒤 `tern plugin remove token-jar`를 실행하세요.
