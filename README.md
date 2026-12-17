@@ -1,0 +1,134 @@
+# Token Jar for Tern (`v0.1.0-beta.1`)
+
+Tern 호스트 위젯에서 Codex, Claude, Antigravity, Grok의 한도 상태를 확인하는 비공개 베타 플러그인입니다. Rust, Swift나 별도의 Token Jar 앱을 설치할 필요 없이 공식 CLI에 로그인한 계정으로 사용합니다.
+
+## 사용량과 남은 양
+
+서비스마다 표시하는 기준이 다릅니다.
+
+- **사용량(%)**: Codex, Claude
+- **남은 양(%)**: Antigravity, Grok
+
+## 베타 한계와 개인정보
+
+- **테스트 범위**: macOS의 Tern `0.9.58`에서만 동작을 확인했습니다. Windows와 Linux에서는 실제 Tern 계정으로 테스트하지 않았습니다.
+- **인증 정보 없음**: 이미 로그인된 공식 CLI만 사용하며, 플러그인에 계정 정보나 인증 키를 따로 넣지 않습니다.
+- **로컬 데이터 최소화**: Claude 연동 폴더(`~/.tern-token-jar-claude`)에는 사용량(%), 초기화 시각, 수신 시각만 저장합니다. 대화 내용이나 인증 정보는 저장하지 않습니다.
+
+## 설치하기
+
+### 1. 내 환경 확인하고 파일 받기
+
+[GitHub Releases](https://github.com/nahwan-kim/tern-token-jar/releases/tag/v0.1.0-beta.1)의 `v0.1.0-beta.1`에서 내 환경에 맞는 **압축 파일 1개**와 `SHA256SUMS`를 새 폴더에 받으세요. `Source code` 파일은 받지 마세요.
+
+터미널이나 PowerShell에서 아래 명령으로 운영체제와 아키텍처를 확인합니다.
+
+- macOS / Linux: `uname -sm`
+- Windows PowerShell: `[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture`
+
+| 확인 결과 | 받을 압축 파일 |
+| --- | --- |
+| `Darwin arm64` | `token-jar-Darwin-arm64.tar.gz` |
+| `Darwin x86_64` | `token-jar-Darwin-x86_64.tar.gz` |
+| `Linux aarch64` | `token-jar-Linux-aarch64.tar.gz` |
+| `Linux x86_64` | `token-jar-Linux-x86_64.tar.gz` |
+| `Arm64` (Windows) | `token-jar-Windows-ARM64.tar.gz` |
+| `X64` (Windows) | `token-jar-Windows-AMD64.tar.gz` |
+
+### 2. 압축 풀기 전 파일 검증
+
+다운로드한 폴더에서 아래 명령 중 하나를 실행하세요. 예시 파일명은 실제로 받은 이름으로 바꾸세요. 출력된 해시와 `SHA256SUMS`에서 같은 파일명 앞에 적힌 값이 대소문자를 제외하고 일치해야 합니다. **다르면 설치하지 마세요.**
+
+```bash
+# macOS
+shasum -a 256 token-jar-Darwin-arm64.tar.gz
+
+# Linux
+sha256sum token-jar-Linux-x86_64.tar.gz
+```
+
+```powershell
+# Windows PowerShell
+Get-FileHash .\token-jar-Windows-AMD64.tar.gz -Algorithm SHA256
+```
+
+### 3. 새 폴더에 압축 풀고 설치
+
+해시가 일치하면 같은 폴더에서 압축을 풀고 `plugin.toml`이 있는 폴더를 설치하세요. 아래 예시에서 파일명과 설치 경로의 운영체제·CPU를 모두 바꾸세요.
+
+```bash
+# macOS 예시
+tar -xzf token-jar-Darwin-arm64.tar.gz
+tern plugin install ./token-jar/Darwin-arm64
+```
+
+```bash
+# Linux 예시
+tar -xzf token-jar-Linux-x86_64.tar.gz
+tern plugin install ./token-jar/Linux-x86_64
+```
+
+```powershell
+# Windows PowerShell 예시
+tar -xzf .\token-jar-Windows-AMD64.tar.gz
+tern plugin install .\token-jar\Windows-AMD64
+```
+
+설치 후 `tern plugin list`에서 `token-jar 0.1.0-beta.1`을 확인하세요.
+
+- 업데이트할 때만 새 패키지의 설치 명령 맨 뒤에 `--force`를 붙이세요. 기존 설치본을 교체합니다.
+- 삭제하려면 먼저 Claude 상태줄에서 수집기 호출을 제거한 뒤 `tern plugin remove token-jar`를 실행하세요.
+
+## Tern에 위젯 추가하기
+
+Tern 명령 팔레트에서 `위젯 편집`을 열고, 호스트에 필요한 위젯을 각각 추가하세요.
+
+- `Token Jar · Codex`
+- `Token Jar · Claude`
+- `Token Jar · Antigravity`
+- `Token Jar · Grok`
+
+위젯을 클릭하면 한도와 초기화 시각이 호스트 시간으로 표시됩니다. `이전`과 `다음`으로 계정을 바꾸고 `앞으로`와 `뒤로`로 순서를 바꾸세요. `대표로`를 누르면 위젯에 표시할 한도가 바뀝니다. `숨기기`는 해당 계정을 조회 대상에서 뺍니다. 다시 보려면 `표시`를 누르세요. Claude 상태줄의 기록은 위젯에서 숨겨도 계속됩니다.
+
+## 서비스별 설정
+
+사용할 서비스의 공식 CLI에 먼저 로그인하세요. 폴더는 Tern 호스트 사용자의 홈 기준입니다. `work`는 추가 계정 이름의 예시입니다. CLI가 관리하는 인증 파일을 다른 계정으로 복사하지 마세요.
+
+macOS와 Linux에서는 `agy`와 `grok`을 `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` 순서로 찾습니다. Windows에서는 사용자 홈의 `.local\bin`과 `PATH`에서 `.exe` 파일을 찾습니다.
+
+### Codex (사용량 %)
+
+- 별도 설정 없이 자동으로 켜지며, 조회에 성공하면 5분마다 새로 고칩니다.
+- `codex app-server`를 실행할 수 있도록 `codex`가 `PATH`에 있어야 합니다.
+- 기본 폴더 `~/.codex`, `CODEX_HOME`으로 지정한 절대 경로, `~/.codex-work` 같은 추가 폴더를 찾습니다. 현재 활성 계정이 아닌 추가 계정은 파일 인증 방식이어야 합니다.
+
+### Antigravity (남은 양 %)
+
+- 위젯에서 `조회 켜기`를 눌러 직접 켜야 하며, `agy -p /usage`로 조회해 성공 시 5분마다 새로 고칩니다.
+- 기본 계정은 macOS에서 키체인을 씁니다. Tern 호스트 환경에 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`을 설정했거나 다른 OS를 쓰면 파일 인증을 사용합니다. 추가 계정은 별도 `HOME`의 파일 로그인 방식(예: `~/.agy-work`)을 사용합니다.
+
+### Grok (남은 양 %)
+
+- 위젯에서 `조회 켜기`를 눌러 직접 켜며, `grok usage --json`으로 조회해 성공 시 5분마다 새로 고칩니다.
+- 기본 폴더 `~/.grok`, `GROK_HOME`으로 지정한 절대 경로, `~/.grok-work` 같은 별도 로그인 폴더를 찾습니다.
+- 공식 CLI에서 요금제 한도를 반환하지 않으면 잔여율을 표시할 수 없습니다. 이번 베타에서는 Grok 실계정 잔여율을 확인하지 못했습니다.
+
+### Claude (사용량 %)
+
+Claude Code의 `statusLine`에서 사용률을 받습니다. **기존 상태줄(HUD)이 있으면 아래 예시로 덮어쓰지 마세요.** 같은 표준 입력을 기존 HUD와 수집기 양쪽에 전달하고, 수집기의 표준 출력만 버리도록 기존 명령을 수정하세요.
+
+1. `tern plugin dir`를 실행해 Tern 플러그인 폴더의 절대 경로를 확인합니다.
+2. 실행 파일은 그 폴더 아래 `token-jar/collector`(Windows는 `token-jar\collector.exe`)이고, 인자로 `claude-statusline`을 넘깁니다.
+3. 기존 상태줄이 없다면 `~/.claude/settings.json`에 아래 `statusLine` 항목을 추가하세요. `/path/to/plugins`를 `tern plugin dir` 출력 경로로 바꾸세요. Windows에서는 `C:/Users/사용자/AppData/Roaming/Tern/plugins/token-jar/collector.exe`처럼 실제 경로를 사용하세요.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"/path/to/plugins/token-jar/collector\" claude-statusline"
+  }
+}
+```
+
+- **프로필과 표시**: 기본 설정 폴더는 `~/.claude`이며, 계정을 나눌 때는 프로필마다 `CLAUDE_CONFIG_DIR`에 절대 경로를 지정합니다. 위젯에서 `표시 켜기`를 누르면 `~/.tern-token-jar-claude` 폴더를 30초마다 읽습니다.
+- **참고 사항**: Claude Code에서 첫 응답을 받은 뒤에 값이 보일 수 있고, 5시간·주간 한도 항목은 항상 제공되지 않을 수 있습니다. 5분 동안 새 값이 없으면 오래된 상태로 표시됩니다.
