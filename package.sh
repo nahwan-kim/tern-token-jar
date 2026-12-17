@@ -17,7 +17,7 @@ case "$target" in
   *) echo "Unsupported target: $target" >&2; exit 2 ;;
 esac
 
-# Never pick up a previous build or a developer's local plugin/collector.
+# Ship only the fresh native build, never the multi-platform Git bundle.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cargo build --manifest-path collector/Cargo.toml --locked --offline --release \
@@ -26,10 +26,10 @@ release=$work/build/$target/release
 source_bin=$release/$name
 package=token-jar/$platform
 stage=$work/stage/$package
-mkdir -p "$stage" "$work/verify"
-for file in plugin.toml host.luau card.luau collector.luau platform.luau; do
-  [[ -f plugin/$file && ! -L plugin/$file ]]
-  cp "plugin/$file" "$stage/"
+mkdir -p "$stage/plugin" "$work/verify"
+for file in plugin.toml plugin/{host,card,collector,platform}.luau; do
+  [[ -f $file && ! -L $file ]]
+  cp "$file" "$stage/$file"
 done
 cp "$source_bin" "$stage/$name"
 chmod 755 "$stage/$name"

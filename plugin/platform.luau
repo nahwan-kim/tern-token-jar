@@ -1,6 +1,11 @@
 --!strict
--- The installed filename stays stable for Claude statusLine. Check the actual image,
--- not a platform label supplied by the archive, before allowing the host to spawn it.
+-- Git installs carry all six targets. Archives keep the collector at the root.
+local targets: { [string]: { [string]: string } } = {
+    macos = { aarch64 = "Darwin-arm64", x86_64 = "Darwin-x86_64" },
+    linux = { aarch64 = "Linux-aarch64", x86_64 = "Linux-x86_64" },
+    windows = { aarch64 = "Windows-ARM64", x86_64 = "Windows-AMD64" },
+}
+
 local function little(bytes: string, offset: number, count: number): number
     local value = 0
     for i = offset + count, offset + 1, -1 do
@@ -10,7 +15,7 @@ local function little(bytes: string, offset: number, count: number): number
 end
 
 local function matches(bytes: string, osName: string, arch: string): boolean
-    if #bytes < 64 or (arch ~= "x86_64" and arch ~= "aarch64") then return false end
+    if #bytes < 64 then return false end
     local arm = arch == "aarch64"
     if osName == "macos" then
         return little(bytes, 0, 4) == 0xfeedfacf and little(bytes, 12, 4) == 2
@@ -31,8 +36,12 @@ local function verify(done: (string?) -> ())
     local host = tern.runtime.os
     local function check(cpu: string): string?
         local arch = if cpu == "arm64" then "aarch64" elseif cpu == "amd64" then "x86_64" else cpu
-        local binary = tern.plugin.dir .. (if host == "windows" then "/collector.exe" else "/collector")
-        local expected = tern.fs.read(tern.plugin.dir .. "/collector.sha256", 128):match("^(%x+)%s*$")
+        local target = targets[host] and targets[host][arch]
+        if not target then return nil end
+        local dir = tern.plugin.dir
+        if tern.fs.exists(dir .. "/bin") then dir ..= "/bin/" .. target end
+        local binary = dir .. (if host == "windows" then "/collector.exe" else "/collector")
+        local expected = tern.fs.read(dir .. "/collector.sha256", 128):match("^(%x+)%s*$")
         local bytes = tern.fs.read(binary, 32 * 1024 * 1024)
         if matches(bytes, host, arch) and tern.sha256(bytes) == expected then return binary end
         return nil

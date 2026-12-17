@@ -17,6 +17,24 @@ Tern 호스트 위젯에서 Codex, Claude, Antigravity, Grok의 한도 상태를
 
 ## 설치하기
 
+### GitHub에서 한 줄로 설치하기
+
+Git이 설치되어 있고 비공개 저장소를 HTTPS로 읽을 권한이 있어야 합니다. Tern은 Git 인증을 묻지 않으므로 먼저 터미널에서 인증을 마치세요.
+
+설치하면 위젯을 추가하기 전부터 Codex 사용량을 조회합니다. 압축판에서 전환하면 Claude `statusLine`의 수집기 경로가 바뀝니다. 아래 Claude 설정을 확인하세요.
+
+```
+tern plugin install github.com/nahwan-kim/tern-token-jar
+```
+
+설치한 뒤 `tern plugin list`에 `token-jar 0.1.0-beta.1`이 나오는지 확인하세요. 기존 설치를 교체해 업데이트할 때만 `--force`를 붙입니다.
+
+저장소 전체와 수집기 6개가 함께 설치됩니다. 플러그인은 호스트의 운영체제와 CPU에 맞는 수집기를 고르고 실행 파일 형식과 SHA-256을 확인합니다. macOS 바이너리는 Developer ID 서명과 공증이 되어 있지 않으므로, 보안 기능에 막히면 진행을 멈추세요.
+
+확인을 마치면 수동 설치는 건너뛰고 **Tern에 위젯 추가하기**로 바로 넘어가세요.
+
+## 압축 파일로 수동 설치하기
+
 ### 1. 내 환경 확인하고 파일 받기
 
 [GitHub Releases](https://github.com/nahwan-kim/tern-token-jar/releases/tag/v0.1.0-beta.1)의 `v0.1.0-beta.1`에서 내 환경에 맞는 **압축 파일 1개**와 `SHA256SUMS`를 새 폴더에 받으세요. `Source code` 파일은 받지 마세요.
@@ -117,15 +135,16 @@ macOS와 Linux에서는 `agy`와 `grok`을 `~/.local/bin`, `/opt/homebrew/bin`, 
 
 Claude Code의 `statusLine`에서 사용률을 받습니다. **기존 상태줄(HUD)이 있으면 아래 예시로 덮어쓰지 마세요.** 같은 표준 입력을 기존 HUD와 수집기 양쪽에 전달하고, 수집기의 표준 출력만 버리도록 기존 명령을 수정하세요.
 
-1. `tern plugin dir`를 실행해 Tern 플러그인 폴더의 절대 경로를 확인합니다.
-2. 실행 파일은 그 폴더 아래 `token-jar/collector`(Windows는 `token-jar\collector.exe`)이고, 인자로 `claude-statusline`을 넘깁니다.
-3. 기존 상태줄이 없다면 `~/.claude/settings.json`에 아래 `statusLine` 항목을 추가하세요. `/path/to/plugins`를 `tern plugin dir` 출력 경로로 바꾸세요. Windows에서는 `C:/Users/사용자/AppData/Roaming/Tern/plugins/token-jar/collector.exe`처럼 실제 경로를 사용하세요.
+1. `tern plugin dir`로 Tern 플러그인 폴더의 절대 경로를 확인하세요.
+2. 설치 방식에 맞는 실행 파일 경로를 확인하세요. GitHub 설치는 `token-jar/bin/<platform>/collector`(Windows는 `collector.exe`)를 쓰고, 압축 파일 설치는 `token-jar/collector`(Windows는 `collector.exe`)를 그대로 유지합니다.
+3. `<platform>` 이름은 `uname -sm`이나 Windows의 `OSArchitecture`(`X64`는 `AMD64`)에 맞춰 `Darwin-arm64`, `Darwin-x86_64`, `Linux-aarch64`, `Linux-x86_64`, `Windows-AMD64`, `Windows-ARM64` 중 하나를 고르세요.
+4. 기존 HUD가 없다면 `~/.claude/settings.json`에 아래 `statusLine`을 추가하세요. 아래 예시는 GitHub로 설치한 Apple Silicon 기준 명령(`"/path/to/plugins/token-jar/bin/Darwin-arm64/collector" claude-statusline`)이므로 전체 경로를 환경에 맞게 바꾸고, Windows JSON에서는 슬래시(`/`)를 쓰세요.
 
 ```json
 {
   "statusLine": {
     "type": "command",
-    "command": "\"/path/to/plugins/token-jar/collector\" claude-statusline"
+    "command": "\"/path/to/plugins/token-jar/bin/Darwin-arm64/collector\" claude-statusline"
   }
 }
 ```

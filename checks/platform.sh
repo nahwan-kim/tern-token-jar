@@ -4,14 +4,14 @@ set -eu
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 fixture=$root/crates/plugins/fixtures/token-jar
-mkdir -p "$fixture" "$root/crates/tern" "$root/home"
-cp plugin/plugin.toml "$fixture/"
+mkdir -p "$fixture/plugin" "$fixture/bin" "$fixture/archive" "$root/crates/tern" "$root/home"
+cp plugin.toml "$fixture/"
 {
   echo 'local function module(tern)'
   cat plugin/platform.luau
   echo 'end'
   cat checks/platform.luau
-} > "$fixture/host.luau"
+} > "$fixture/plugin/host.luau"
 echo 'plugins fixtures' > "$root/check.txt"
 env -i HOME="$root/home" PATH=/usr/bin:/bin SHELL=/bin/sh STENCIL_LOG_DIR="$root/logs" \
   STENCIL_FIXTURE_ROOT="$root/crates/tern" "$(command -v tern)" shot "$root/check.txt" --out "$root/out" --theme light
