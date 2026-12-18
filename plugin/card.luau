@@ -180,7 +180,7 @@ local function overview(state: State, rows: { WidgetCardRow })
             table.insert(page, heading)
             continue
         end
-        local hasCredits = state.provider == "claude" or state.provider == "codex"
+        local hasCredits = state.provider == "codex" or (state.provider == "claude" and data.reset_credits ~= nil)
         local credits: { WidgetCardRow } = if hasCredits and current then creditRows(data) else {}
         local step = math.floor((27 - #credits) / 2)
         for first = 1, #data.windows, step do
