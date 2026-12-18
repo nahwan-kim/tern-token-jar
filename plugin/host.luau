@@ -185,13 +185,20 @@ local function register(provider: string, title: string, icon: string, settingsK
             local position = table.find(accounts, item)
             if not position then return end
             index = position
-            state.expanded = ev.act == "limits" and not (state.expanded and state.index == index)
-            state.index, state.page = index, 1
         end
         local account = accounts[index]
         if not account then return end
         local id, data = account.id, account.snapshot
-        if ev.act == "toggle" and not state.busy then
+        -- A refresh can invalidate a button between rendering and delivery.
+        if ev.act == "limits" then
+            if account.status ~= "ok" or not data or #data.windows < 2 then return end
+            state.expanded = not (state.expanded and state.index == index)
+            state.index, state.page = index, 1
+        elseif ev.act == "list" then
+            state.index, state.page, state.expanded = index, 1, false
+        elseif ev.act == "toggle" then
+            if state.busy then return end
+            state.index, state.page, state.expanded = index, 1, false
             local hide = not prefs.hidden[id]
             rejectedUntil[id] = nil
             prefs.hidden[id] = if hide then true else nil
@@ -210,14 +217,15 @@ local function register(provider: string, title: string, icon: string, settingsK
             local target = index + (if ev.act == "up" then -1 else 1)
             if not accounts[target] then return end
             accounts[index], accounts[target] = accounts[target], account
-            state.index = target
+            state.index, state.page, state.expanded = target, 1, false
             local order: { string } = {}
             for _, item in accounts do table.insert(order, item.id) end
             prefs.order = order
             tern.kv.set(settingsKey, prefs)
-        elseif ev.row == "pages:" .. id and ev.act == "more" and data then
+        elseif ev.row == "pages:" .. id and ev.act == "more" then
+            if not state.expanded or account.status ~= "ok" or not data or #data.windows <= card.perPage then return end
             state.page = state.page % math.ceil(#data.windows / card.perPage) + 1
-        elseif ev.act == "select" and data and account.status == "ok" then
+        elseif ev.act == "select" and state.expanded and data and account.status == "ok" and #data.windows > 1 then
             for _, w in data.windows do
                 if id .. ":" .. card.key(w) == ev.row then
                     prefs.preferred[id] = card.key(w)
