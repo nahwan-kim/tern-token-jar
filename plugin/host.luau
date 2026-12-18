@@ -7,19 +7,13 @@ type Profile = { id: string, label: string, active: boolean }
 type Settings = { order: { string }, hidden: { [string]: boolean? }, preferred: { [string]: string } }
 
 -- A local alias distinguishes sources without publishing a machine name.
-local host = tern.kv.get("host")
-if not host then
-    host = string.format("%04X", math.random(0, 65535))
-    tern.kv.set("host", host)
-end
-
 local function register(provider: string, title: string, icon: string, settingsKey: string, enabledKey: string?)
     local remaining = provider == "antigravity" or provider == "grok"
     local claude = provider == "claude"
     local rawLabel = if claude then tern.kv.get("claudeDefaultLabel") else nil
     local defaultLabel = if type(rawLabel) == "string" and rawLabel:match("%S") and #rawLabel <= 200 then rawLabel else nil
     local prefs: Settings = tern.kv.get(settingsKey) or { order = {}, hidden = {}, preferred = {} }
-    local state: card.State = { host = host, title = title, provider = provider,
+    local state: card.State = { title = title, provider = provider,
         enabled = not enabledKey or tern.kv.get(enabledKey) == true,
         accounts = {}, index = 1, page = 1, busy = false, refreshAfter = 0 }
     local byId: { [string]: Account } = {}
@@ -57,7 +51,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         byId = fresh
         state.accounts = ordered
         state.index = if previous then table.find(ordered, previous) or 1 else 1
-        if previous ~= ordered[state.index] then state.page = 1 end
+        if previous ~= ordered[state.index] then state.page, state.expanded = 1, false end
     end
 
     local function receive(reply: any)
@@ -137,7 +131,7 @@ local function register(provider: string, title: string, icon: string, settingsK
 
     local styles: { WidgetStyle } = { "text", "bar", "ring" }
     tern.chrome.widget(provider, {
-        name = "Token Jar · " .. title,
+        name = title,
         icon = icon,
         description = "계정별 잔여율을 나란히 표시합니다. 카드에서 한도와 초기화 시각을 확인하세요.",
         styles = styles,
@@ -167,7 +161,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         end
         if not state.enabled then return end
         if ev.row == "status" and (ev.act == "settings" or ev.act == "done") then
-            state.managing, state.page = ev.act == "settings", 1
+            state.managing, state.page, state.expanded = ev.act == "settings", 1, false
             tern.chrome.refresh()
             return
         end
@@ -182,24 +176,27 @@ local function register(provider: string, title: string, icon: string, settingsK
             return refresh()
         end
         if not state.managing then return end
-        local accounts, index = state.accounts, state.index
+        local accounts = state.accounts
+        local index = state.index
+        if ev.act == "toggle" or ev.act == "up" or ev.act == "down" or ev.act == "list" or ev.act == "limits" then
+            local target = ev.row:match(if ev.act == "limits" then "^limits:(.+)$" else "^account:(.+)$")
+            local item = if target then byId[target] else nil
+            if not item then return end
+            local position = table.find(accounts, item)
+            if not position then return end
+            index = position
+            state.expanded = ev.act == "limits" and not (state.expanded and state.index == index)
+            state.index, state.page = index, 1
+        end
         local account = accounts[index]
         if not account then return end
         local id, data = account.id, account.snapshot
-        if ev.act == "detail" then
-            for i, item in accounts do
-                if ev.row == "detail:" .. item.id then
-                    state.index, state.page = i, 1
-                    break
-                end
-            end
-        elseif ev.row == id and ev.act == "toggle" and not state.busy then
+        if ev.act == "toggle" and not state.busy then
             local hide = not prefs.hidden[id]
             rejectedUntil[id] = nil
             prefs.hidden[id] = if hide then true else nil
             tern.kv.set(settingsKey, prefs)
             account.snapshot = nil
-            state.page = 1
             account.status = if hide then "hidden" else "checking"
             local needsRead = not hide
             for _, other in accounts do
@@ -209,7 +206,7 @@ local function register(provider: string, title: string, icon: string, settingsK
                 end
             end
             if needsRead then return refresh() end
-        elseif ev.row == "order:" .. id and (ev.act == "up" or ev.act == "down") then
+        elseif ev.act == "up" or ev.act == "down" then
             local target = index + (if ev.act == "up" then -1 else 1)
             if not accounts[target] then return end
             accounts[index], accounts[target] = accounts[target], account
@@ -226,6 +223,7 @@ local function register(provider: string, title: string, icon: string, settingsK
                     prefs.preferred[id] = card.key(w)
                     tern.kv.set(settingsKey, prefs)
                     account.preferred = prefs.preferred[id]
+                    state.expanded = false
                     break
                 end
             end
@@ -237,5 +235,5 @@ end
 
 register("codex", "Codex", "provider-openai", "accounts", nil)
 register("antigravity", "Antigravity", "provider-google-antigravity", "agyAccounts", "agyEnabled")
-register("claude", "Claude", "app-claude", "claudeAccounts", "claudeEnabled")
+register("claude", "Claude", "provider-anthropic", "claudeAccounts", "claudeEnabled")
 register("grok", "Grok", "provider-xai", "grokAccounts", "grokEnabled")

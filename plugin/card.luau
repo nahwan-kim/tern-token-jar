@@ -7,7 +7,7 @@ type Snapshot = { owner: string?, collected_at: number, windows: { Window }, res
 export type Account = { id: string, label: string, status: string, snapshot: Snapshot?, preferred: string? }
 export type State = {
     title: string, provider: string, enabled: boolean,
-    accounts: { Account }, host: string, index: number, page: number,
+    accounts: { Account }, index: number, page: number, expanded: boolean?,
     busy: boolean, refreshAfter: number, issue: string?, statusLine: boolean?, managing: boolean?,
 }
 
@@ -74,8 +74,8 @@ local function period(w: Window): string
     return tostring(m) .. "분"
 end
 
-local function stamp(t: number): string
-    local ok, text = pcall(function() return os.date("%m/%d %H:%M", t) end)
+local function stamp(t: number, format: string?): string
+    local ok, text = pcall(function() return os.date(format or "%m/%d %H:%M", t) end)
     return if ok and type(text) == "string" then text else "시각 미제공"
 end
 
@@ -212,43 +212,69 @@ local function overview(state: State, rows: { WidgetCardRow })
     end
 end
 
-local function controls(state: State, account: Account, rows: { WidgetCardRow })
-    local count = #state.accounts
-    if count > 1 then
-        -- Tern keeps 32 rows, including the selected account's controls and limits.
-        local pageSize = 12
-        local first = math.floor((state.index - 1) / pageSize) * pageSize + 1
-        local last = math.min(first + pageSize - 1, count)
-        for i = first, last do
-            local item = state.accounts[i]
-            table.insert(rows, { id = "detail:" .. item.id, label = item.label,
-                text = if item.status ~= "ok" then message(state, item.status) elseif i == state.index then "선택됨" else "",
-                tone = if i == state.index then "accent" else nil,
-                actions = if i ~= state.index then { { id = "detail", label = "선택" } } else nil })
-        end
-        if count > pageSize then
-            local target = state.accounts[last % count + 1]
-            table.insert(rows, { id = "detail:" .. target.id, text = string.format("%d～%d / %d", first, last, count),
-                actions = { { id = "detail", label = "다음 목록" } } })
-        end
+local function limits(state: State, account: Account, expanded: boolean, rows: { WidgetCardRow })
+    local data = account.snapshot
+    local selected = representative(account)
+    if not data or not selected then return end
+    local count = #data.windows
+    local current = account.status == "ok"
+    local canChange = current and count > 1
+    table.insert(rows, { id = "limits:" .. account.id, label = if current then "하단 바" else "이전 결과",
+        text = limitName(state, selected) .. " · " .. percent(remaining(selected)),
+        actions = if canChange then { { id = "limits", label = if expanded then "접기 ↑" else "한도 변경" } } else nil })
+    if not expanded or not canChange then return end
+    local page, perPage = state.page, card.perPage
+    local first = (page - 1) * perPage + 1
+    for index = first, math.min(count, first + perPage - 1) do
+        local w = data.windows[index]
+        local n = remaining(w)
+        table.insert(rows, {
+            id = account.id .. ":" .. card.key(w), label = limitName(state, w),
+            text = percent(n) .. (if n then " 남음" else "") .. (if selected == w then " · 표시 중" else ""),
+            tone = if selected == w then "accent" else nil,
+            actions = if selected ~= w then { { id = "select", label = "바에 표시" } } else nil,
+        })
     end
-    local buttons: { WidgetCardButton } = {}
-    if not state.busy then
-        table.insert(buttons, { id = "toggle", label = if account.status == "hidden" then "표시" else "숨기기" })
-    end
-    table.insert(rows, { id = account.id, label = "계정", text = account.label, actions = buttons })
-    if count > 1 then
-        local moves: { WidgetCardButton } = {}
-        if state.index > 1 then table.insert(moves, { id = "up", label = "앞으로" }) end
-        if state.index < count then table.insert(moves, { id = "down", label = "뒤로" }) end
-        table.insert(rows, { id = "order:" .. account.id, label = "순서", text = tostring(state.index) .. " / " .. tostring(count), actions = moves })
-    end
-    if count == 1 and account.status ~= "ok" then
-        table.insert(rows, { text = message(state, account.status), tone = "warn" })
+    if count > perPage then
+        table.insert(rows, { id = "pages:" .. account.id, text = tostring(page) .. " / " .. tostring(math.ceil(count / perPage)),
+            actions = { { id = "more", label = if page * perPage >= count then "처음 한도 ↶" else "다음 한도 →" } } })
     end
 end
 
-function card.render(state: State): WidgetView
+local function controls(state: State, rows: { WidgetCardRow })
+    -- Leave room within 32 rows for dividers, an expanded picker and shared controls.
+    local pageSize = 6
+    local count = #state.accounts
+    local first = math.floor((state.index - 1) / pageSize) * pageSize + 1
+    local last = math.min(first + pageSize - 1, count)
+    if count > 1 then
+        table.insert(rows, { text = "하단 바에는 목록 순서대로 왼쪽부터 표시됩니다.", tone = "muted" })
+    end
+    for i = first, last do
+        if i > first then
+            table.insert(rows, { text = string.rep("─", 32), tone = "muted" })
+        end
+        local item = state.accounts[i]
+        local actions: { WidgetCardButton } = {}
+        if not state.busy then
+            table.insert(actions, { id = "toggle", label = if item.status == "hidden" then "다시 표시" else "숨기기" })
+        end
+        if i > 1 then table.insert(actions, { id = "up", label = "↑" }) end
+        if i < count then table.insert(actions, { id = "down", label = "↓" }) end
+        local data = item.snapshot
+        table.insert(rows, { id = "account:" .. item.id, label = item.label,
+            text = if item.status == "ok" and data then stamp(data.collected_at, "%H:%M") .. " 확인" else message(state, item.status),
+            tone = if item.status == "hidden" then "muted" else nil, actions = actions })
+        if item.status ~= "checking" then limits(state, item, state.expanded == true and state.index == i, rows) end
+    end
+    if count > pageSize then
+        local target = state.accounts[last % count + 1]
+        table.insert(rows, { id = "account:" .. target.id, text = string.format("%d～%d / %d", first, last, count),
+            actions = { { id = "list", label = if last == count then "처음 목록 ↶" else "다음 목록 →" } } })
+    end
+end
+
+local function render(state: State): WidgetView
     local name = if state.provider == "antigravity" then "AGY" else state.title
     if not state.enabled then
         local inactive: { WidgetCardRow } = {
@@ -273,43 +299,40 @@ function card.render(state: State): WidgetView
         overview(state, rows)
         local actions: { WidgetCardButton } = {}
         if not state.busy and tern.now() >= state.refreshAfter then
-            table.insert(actions, { id = "refresh", label = if state.statusLine then "다시 읽기" else "새로고침" })
+            table.insert(actions, { id = "refresh", label = if state.statusLine then "↻ 다시 읽기" else "↻ 새로고침" })
         end
-        table.insert(actions, { id = "settings", label = "설정" })
-        table.insert(rows, { id = "status", text = if state.busy then "조회 중" else "", actions = actions })
+        table.insert(actions, { id = "settings", label = "⚙ 설정" })
+        table.insert(rows, { id = "status", label = if state.busy then "조회 중" else nil, text = "", actions = actions })
         return view
     end
-    table.insert(rows, { id = "status", label = "설정", text = "호스트 " .. state.host,
-        actions = { { id = "done", label = "완료" } } })
+    table.insert(rows, { id = "status", label = "계정 설정", text = "",
+        actions = { { id = "done", label = "✓ 완료" } } })
     if state.provider ~= "codex" and not state.busy then
         table.insert(rows, { id = "service", text = if state.statusLine then "상태줄 · 30초마다 확인" else "자동 조회",
             actions = { { id = "disable", label = if state.statusLine then "표시 끄기" else "조회 끄기" } } })
     end
     if not account then return view end
-    controls(state, account, rows)
-    local data = account.snapshot
-    if not data then return view end
-    local current = account.status == "ok"
-    local selected = representative(account)
-    local page, perPage = state.page, card.perPage
-    table.insert(rows, { label = if state.statusLine then "수신" elseif current then "확인" else "이전 결과", text = stamp(data.collected_at) .. " · 호스트 시각" })
-    local count = #data.windows
-    if count < 2 then return view end
-    table.insert(rows, { text = "하단 바에 표시할 한도", tone = "muted" })
-    local first = (page - 1) * perPage + 1
-    for index = first, math.min(count, first + perPage - 1) do
-        local w = data.windows[index]
-        local n = remaining(w)
-        table.insert(rows, {
-            id = account.id .. ":" .. card.key(w), label = limitName(state, w),
-            text = percent(n) .. (if n then " 남음" else "") .. (if selected == w then " · 표시 중" else ""),
-            tone = if selected == w then "accent" else nil,
-            actions = if selected ~= w and current then { { id = "select", label = "표시" } } else nil,
-        })
+    controls(state, rows)
+    return view
+end
+
+function card.render(state: State): WidgetView
+    local view = render(state)
+    local rows = view.card
+    if not rows then return view end
+    -- Reuse the overview's action row to stay within Tern's 32-row limit.
+    if not state.enabled or state.managing then
+        table.insert(rows, { text = "" })
     end
-    if count > perPage then
-        table.insert(rows, { id = "pages:" .. account.id, text = tostring(page) .. " / " .. tostring(math.ceil(count / perPage)),
-            actions = { { id = "more", label = "다음 한도" } } })
+    local footer = rows[#rows]
+    -- Tern applies the theme tone to the text, not the label.
+    footer.text, footer.tone = "─ Token Jar ─", "accent"
+    -- Tern exposes only the action ID and label, not button styles.
+    for _, row in rows do
+        if not row.actions then continue end
+        for _, button in row.actions do
+            button.label = "[ " .. button.label .. " ]"
+        end
     end
     return view
 end
