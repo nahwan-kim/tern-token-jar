@@ -3,7 +3,7 @@ use std::process::{Output, Stdio};
 use std::time::Duration;
 use std::{env, fs, io};
 
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -53,6 +53,7 @@ pub(super) fn configured_home(home: &Path, variable: &str) -> Option<PathBuf> {
 pub(super) enum Marker<'a> {
     Required(&'a Path),
     KeyringAllowed(&'a Path),
+    Config(&'a Path),
 }
 
 // Only inspect metadata. Reject links at every component, including the marker itself.
@@ -60,7 +61,7 @@ fn signed_in(home: &Path, dir: &Path, policy: Marker<'_>) -> io::Result<bool> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     let marker = match policy {
-        Marker::Required(path) | Marker::KeyringAllowed(path) => path,
+        Marker::Required(path) | Marker::KeyringAllowed(path) | Marker::Config(path) => path,
     };
     #[cfg(unix)]
     let owner = fs::metadata(home)?.uid();
@@ -98,7 +99,8 @@ fn signed_in(home: &Path, dir: &Path, policy: Marker<'_>) -> io::Result<bool> {
             let system_parent = !under_home && !current.starts_with(dir) && meta.uid() == 0;
             unsafe_permissions |= (meta.uid() != owner && !system_parent)
                 || meta.mode() & 0o022 != 0
-                || (last && (meta.nlink() != 1 || meta.mode() & 0o077 != 0));
+                || (last && meta.nlink() != 1)
+                || (last && !matches!(policy, Marker::Config(_)) && meta.mode() & 0o077 != 0);
         }
         #[cfg(windows)]
         {
@@ -139,6 +141,7 @@ pub(super) async fn run(
     program: &Path,
     home: &Path,
     cap: u64,
+    input: Option<&[u8]>,
     configure: impl FnOnce(&mut Command),
 ) -> Result<Output, Failure> {
     let cwd = tempfile::tempdir()?;
@@ -154,7 +157,11 @@ pub(super) async fn run(
         .env("TERM", "dumb")
         .env("NO_COLOR", "1")
         .env("LANG", "en_US.UTF-8")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -179,6 +186,10 @@ pub(super) async fn run(
     let stderr = child.stderr.take().ok_or(Failure::Failed)?;
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let result = timeout(Duration::from_secs(15), async {
+        if let Some(bytes) = input {
+            let mut stdin = child.stdin.take().ok_or(Failure::Failed)?;
+            stdin.write_all(bytes).await?;
+        }
         tokio::try_join!(drain(stdout, &mut out, cap), drain(stderr, &mut err, cap))?;
         child.wait().await.map_err(Failure::from)
     })

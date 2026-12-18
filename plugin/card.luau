@@ -6,7 +6,7 @@ export type Account = { id: string, label: string, status: string, snapshot: Sna
 export type State = {
     title: string, provider: string, enabled: boolean,
     accounts: { Account }, host: string, index: number, page: number,
-    busy: boolean, refreshAfter: number, issue: string?,
+    busy: boolean, refreshAfter: number, issue: string?, statusLine: boolean?,
 }
 
 local messages: { [string]: string } = {
@@ -29,10 +29,13 @@ local messages: { [string]: string } = {
 local card = { perPage = 4 }
 
 local function message(state: State, status: string): string
-    if state.provider == "claude" then
+    if state.statusLine then
         if status == "ok" then return "상태줄 수신 완료" end
         if status == "unavailable" then return "상태줄에 유효한 한도 없음" end
         if status == "profile_permissions" then return "저장된 한도 파일 권한 확인" end
+    elseif state.provider == "claude" then
+        if status == "login_required" then return "Claude 구독 로그인 확인" end
+        if status == "failed" or status == "invalid_response" then return "Claude Code 버전·연결 확인" end
     end
     if status == "missing_cli" then
         local cli = if state.provider == "antigravity" then "agy" else state.title
@@ -148,18 +151,18 @@ function card.render(state: State): WidgetView
     if not state.enabled then
         local inactive: { WidgetCardRow } = {
             { label = "호스트 " .. state.host, text = state.title },
-            { id = "service", text = if state.provider == "claude" then "상태줄에서 잔여율 계산" elseif state.provider == "grok" then "Grok 요금제 잔여율 확인" else "agy로 잔여 한도 확인",
-                actions = { { id = "enable", label = if state.provider == "claude" then "표시 켜기" else "조회 켜기" } } },
+            { id = "service", text = if state.provider == "claude" then "Claude Code 잔여 한도 확인" elseif state.provider == "grok" then "Grok 요금제 잔여율 확인" else "agy로 잔여 한도 확인",
+                actions = { { id = "enable", label = "조회 켜기" } } },
         }
         return { text = name .. " · 꺼짐", card = inactive }
     end
     local view = summary(state)
     local rows: { WidgetCardRow } = {
         { id = "status", label = "호스트 " .. state.host, text = state.title .. " 잔여량",
-          actions = if not state.busy and tern.now() >= state.refreshAfter then { { id = "refresh", label = if state.provider == "claude" then "다시 읽기" else "새로고침" } } else nil },
+          actions = if not state.busy and tern.now() >= state.refreshAfter then { { id = "refresh", label = if state.statusLine then "다시 읽기" else "새로고침" } } else nil },
     }
     view.card = rows
-    if state.provider == "claude" and not state.busy then
+    if state.statusLine and not state.busy then
         table.insert(rows, { id = "service", text = "상태줄 · 30초마다 확인", actions = { { id = "disable", label = "표시 끄기" } } })
     elseif state.provider ~= "codex" and not state.busy then
         table.insert(rows, { id = "service", label = "자동 조회", text = "켜짐", actions = { { id = "disable", label = "조회 끄기" } } })
@@ -181,7 +184,7 @@ function card.render(state: State): WidgetView
     local current = account.status == "ok"
     local selected = representative(account)
     local page, perPage = state.page, card.perPage
-    table.insert(rows, { label = if state.provider == "claude" then "수신" elseif current then "확인" else "이전 결과", text = stamp(data.collected_at) .. " · 호스트 시각" })
+    table.insert(rows, { label = if state.statusLine then "수신" elseif current then "확인" else "이전 결과", text = stamp(data.collected_at) .. " · 호스트 시각" })
     local count = #data.windows
     local first = (page - 1) * perPage + 1
     for index = first, math.min(count, first + perPage - 1) do

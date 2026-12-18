@@ -8,7 +8,7 @@ pub(super) async fn collect(
     program: &Path,
     profile: &Profile,
 ) -> Result<Vec<BalanceWindow>, Failure> {
-    let output = cli::run(program, &profile.path, 4 * 1024 * 1024, |command| {
+    let output = cli::run(program, &profile.path, 4 * 1024 * 1024, None, |command| {
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         command.args([
             "--output-format",

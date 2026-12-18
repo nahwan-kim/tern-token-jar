@@ -6,7 +6,7 @@ pub mod agy_profiles;
 pub mod agy_usage;
 /// Transport for the official Antigravity CLI.
 pub mod antigravity;
-/// Local snapshots supplied by Claude Code's official status line.
+/// Claude Code plan limits and local status line snapshots.
 pub mod claude;
 /// Shared, bounded quota commands.
 pub mod cli;
@@ -89,6 +89,9 @@ enum Source {
 }
 
 async fn run(provider: &str, hidden: &HashSet<String>) -> io::Result<()> {
+    if provider == "claude" {
+        return claude::query(hidden).await;
+    }
     let missing = || emit(&json!({"provider":provider, "profiles":[], "status":"missing_cli"}));
     let (mut source, discovered) = if provider == "codex" {
         (
@@ -170,9 +173,6 @@ fn main() -> io::Result<()> {
     }
     let hidden = serde_json::from_reader(io::stdin().take(1_048_576))
         .map_err(|_| io::ErrorKind::InvalidInput)?;
-    if name == "claude" {
-        return claude::read(&hidden);
-    }
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

@@ -96,7 +96,7 @@ pub(super) async fn collect(
     profile: &Profile,
 ) -> Result<Vec<BalanceWindow>, Failure> {
     // With no session ID this is the plan limit, never a transcript or per-turn cost report.
-    let output = cli::run(program, home, 128 * 1024, |command| {
+    let output = cli::run(program, home, 128 * 1024, None, |command| {
         command
             .args(["usage", "--json", "--leader-socket"])
             .arg(profile.path.join("leader.sock"))

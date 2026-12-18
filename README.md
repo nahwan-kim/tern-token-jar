@@ -132,7 +132,15 @@ macOS와 Linux에서는 `agy`와 `grok`을 `~/.local/bin`, `/opt/homebrew/bin`, 
 
 ### Claude (남은 양 %)
 
-Claude Code의 `statusLine`에서 사용률을 받습니다. **기존 상태줄(HUD)이 있으면 아래 예시로 덮어쓰지 마세요.** 같은 표준 입력을 기존 HUD와 수집기 양쪽에 전달하고, 수집기의 표준 출력만 버리도록 기존 명령을 수정하세요.
+위젯에서 `조회 켜기`를 누르면 Claude Code의 `get_usage` 요청으로 5시간·주간 한도를 조회합니다. 대화를 열거나 macOS Token Jar 앱을 실행할 필요가 없습니다. 조회에 성공하면 5분마다 갱신합니다.
+
+기본 계정, `CLAUDE_CONFIG_DIR`로 지정한 폴더, `~/.claude-work` 같은 추가 폴더 순으로 확인합니다. 숨긴 폴더는 조회하지 않습니다. 여러 폴더의 `.claude.json`에 같은 계정과 조직이 기록돼 있으면 한 번만 표시하고, 첫 번째 폴더에서 조회에 실패하면 다음 폴더를 사용합니다. 조직이 다르거나 계정 ID를 확인할 수 없으면 따로 조회합니다. 계정과 조직 ID는 비교에만 쓰고 저장하거나 위젯에 보내지 않습니다.
+
+추가 계정이 보이지 않거나 로그인이 필요하면 해당 폴더를 지정해 `CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude auth status`로 확인하세요. 한도 조회에는 `--safe-mode`와 `get_usage`를 지원하는 Claude Code가 필요합니다.
+
+#### 기존 상태줄 방식
+
+Claude Code 실행 파일이나 조회할 프로필을 찾지 못하면 기존 `statusLine` 기록을 읽습니다. 직접 조회에 실패한 계정을 과거 상태줄 값으로 대체하지 않습니다. **기존 상태줄(HUD)이 있으면 아래 예시로 덮어쓰지 마세요.** 같은 표준 입력을 기존 HUD와 수집기 양쪽에 전달하고, 수집기의 표준 출력만 버리도록 기존 명령을 수정하세요.
 
 1. `tern plugin dir`로 Tern 플러그인 폴더의 절대 경로를 확인하세요.
 2. 설치 방식에 맞는 실행 파일 경로를 확인하세요. GitHub 설치는 `token-jar/bin/<platform>/collector`(Windows는 `collector.exe`)를 쓰고, 압축 파일 설치는 `token-jar/collector`(Windows는 `collector.exe`)를 그대로 유지합니다.
@@ -148,5 +156,5 @@ Claude Code의 `statusLine`에서 사용률을 받습니다. **기존 상태줄(
 }
 ```
 
-- **프로필과 표시**: 기본 설정 폴더는 `~/.claude`이며, 계정을 나눌 때는 프로필마다 `CLAUDE_CONFIG_DIR`에 절대 경로를 지정합니다. 위젯에서 `표시 켜기`를 누르면 `~/.tern-token-jar-claude` 폴더를 30초마다 읽습니다.
+- **프로필과 표시**: 기본 설정 폴더는 `~/.claude`이며, 계정을 나눌 때는 프로필마다 `CLAUDE_CONFIG_DIR`에 절대 경로를 지정합니다. 상태줄 방식은 `~/.tern-token-jar-claude` 폴더를 30초마다 읽습니다.
 - **참고 사항**: Claude Code에서 첫 응답을 받은 뒤에 값이 보일 수 있고, 5시간·주간 한도 항목은 항상 제공되지 않을 수 있습니다. 5분 동안 새 값이 없으면 오래된 상태로 표시됩니다.

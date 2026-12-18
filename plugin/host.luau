@@ -59,6 +59,11 @@ local function register(provider: string, title: string, icon: string, settingsK
 
     local function receive(reply: any)
         if reply.profiles then
+            local statusLine = claude and reply.live ~= true
+            if state.statusLine ~= nil and state.statusLine ~= statusLine then
+                byId = {}
+            end
+            state.statusLine = statusLine
             discover(reply.profiles)
             if #reply.profiles == 0 then state.issue = reply.status end
         else
@@ -69,7 +74,7 @@ local function register(provider: string, title: string, icon: string, settingsK
             local old = account.snapshot
             if reply.status == "ok" or reply.status == "stale" then
                 account.snapshot = reply
-            elseif claude or reply.status == "login_required" or reply.status == "unsupported_account"
+            elseif state.statusLine or reply.status == "login_required" or reply.status == "unsupported_account"
                 or reply.status == "unavailable" or reply.status == "duplicate" or reply.status == "profile_permissions"
                 or (old and reply.owner and old.owner ~= reply.owner) then
                 account.snapshot = nil
@@ -88,10 +93,11 @@ local function register(provider: string, title: string, icon: string, settingsK
         for _, account in state.accounts do
             if account.status == "checking" then account.status = "failed" end
             if rejectedUntil[account.id] then continue end
+            if claude and account.status == "login_required" then continue end
             if account.status == "login_required" then login = true end
             if account.status ~= "ok" and account.status ~= "hidden" and account.status ~= "duplicate" then failed = true end
         end
-        local delay = if claude then 30 elseif not failed then 300 elseif login then 60 else retry
+        local delay = if state.statusLine then 30 elseif not failed then 300 elseif login then 60 else retry
         retry = if failed and not login then math.min(300, retry * 2) else 60
         tern.timer(math.max(0, state.refreshAfter - tern.now()), function() tern.chrome.refresh() end)
         schedule = tern.timer(delay * 1000, refresh)
@@ -109,7 +115,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         end
         state.busy = true
         state.issue = nil
-        state.refreshAfter = tern.now() + (if claude then 5000 else 30000)
+        state.refreshAfter = tern.now() + (if state.statusLine then 5000 else 30000)
         for id, untilMs in rejectedUntil do
             if untilMs and tern.now() >= untilMs then rejectedUntil[id] = nil end
         end
@@ -145,6 +151,7 @@ local function register(provider: string, title: string, icon: string, settingsK
                 tern.kv.set(enabledKey, nil)
                 if schedule then schedule:cancel(); schedule = nil end
                 state.enabled = false
+                state.statusLine = nil
                 table.clear(rejectedUntil)
                 state.accounts, byId = {}, {}
                 state.index, state.page = 1, 1

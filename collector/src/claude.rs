@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Failure, emit, emit_reply, now, profiles};
+use crate::{Failure, cli, emit, emit_reply, emit_result, now, profiles, quota};
 
 // Deserialize only the quota fields. In particular, never retain session, workspace or transcript data.
 #[derive(Deserialize)]
@@ -207,13 +207,7 @@ fn result(path: &Path) -> Result<Value, Failure> {
     if data.received_at > at || !data.limits.valid() {
         return Err(Failure::InvalidResponse);
     }
-    let windows: Vec<_> = data.limits.current(at).map(|(slot, minutes, usage)| json!({
-        "group": "Claude", "slot": slot, "minutes": minutes, "used_percent": usage.used_percentage,
-        "resets_at": usage.resets_at,
-    })).collect();
-    if windows.is_empty() {
-        return Err(Failure::Unavailable);
-    }
+    let windows = windows(&data.limits, at)?;
     let status = if at - data.received_at >= 300 {
         "stale"
     } else {
@@ -222,7 +216,287 @@ fn result(path: &Path) -> Result<Value, Failure> {
     Ok(json!({"status": status, "collected_at": data.received_at, "windows": windows}))
 }
 
-pub(super) fn read(hidden: &HashSet<String>) -> io::Result<()> {
+fn windows(limits: &Limits, at: u64) -> Result<Vec<Value>, Failure> {
+    let windows: Vec<_> = limits.current(at).map(|(slot, minutes, usage)| json!({
+        "group": "Claude", "slot": slot, "minutes": minutes, "used_percent": usage.used_percentage,
+        "resets_at": usage.resets_at,
+    })).collect();
+    if windows.is_empty() {
+        return Err(Failure::Unavailable);
+    }
+    Ok(windows)
+}
+
+// Read only the identity field from the validated settings file, never the credential store.
+// An unknown identity is not evidence that two profiles share a login.
+fn account_key(config: &Path) -> Option<(String, Option<String>)> {
+    #[derive(Deserialize)]
+    struct Settings {
+        #[serde(rename = "oauthAccount")]
+        account: Identity,
+    }
+    #[derive(Deserialize)]
+    struct Identity {
+        #[serde(rename = "accountUuid")]
+        uuid: String,
+        #[serde(rename = "organizationUuid")]
+        organization: Option<String>,
+    }
+
+    const MAX: u64 = 16 * 1024 * 1024;
+    let file = File::open(config).ok()?;
+    if file.metadata().ok()?.len() > MAX {
+        return None;
+    }
+    let settings: Settings = serde_json::from_reader(io::BufReader::new(file.take(MAX))).ok()?;
+    let valid = |s: &str| !s.is_empty() && s.len() <= 128;
+    let uuid = settings.account.uuid.trim();
+    let org = settings.account.organization.as_deref().map(str::trim);
+    if !valid(uuid) || org.is_some_and(|s| !valid(s)) {
+        return None;
+    }
+    Some((uuid.to_owned(), org.map(str::to_owned)))
+}
+
+struct LiveProfile {
+    profile: profiles::Profile,
+    alternatives: Vec<profiles::Profile>,
+}
+
+fn live_profiles(home: &Path, hidden: &HashSet<String>) -> io::Result<Vec<LiveProfile>> {
+    let default = home.join(".claude");
+    let home_key = home.canonicalize()?;
+    let mut siblings = Vec::new();
+    for entry in fs::read_dir(home)? {
+        let path = entry?.path();
+        if profiles::suffix(&path, ".claude-").is_some() {
+            siblings.push(path);
+        }
+    }
+    siblings.sort();
+    let mut found: Vec<LiveProfile> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut accounts = HashMap::new();
+    let configured = cli::configured_home(home, "CLAUDE_CONFIG_DIR");
+    for path in std::iter::once(default.clone())
+        .chain(configured)
+        .chain(siblings)
+    {
+        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if key == home_key || seen.contains(&key) {
+            continue;
+        }
+        let primary = path == default;
+        let config = if primary { home } else { &path }.join(".claude.json");
+        let credentials = path.join(".credentials.json");
+        // A dangling link is present and must go through the same marker checks.
+        let missing = |path: &Path| {
+            fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        };
+        let has_config = !missing(&config);
+        if !has_config && missing(&credentials) {
+            continue;
+        }
+        let mut identity = None;
+        let login =
+            cli::login(home, &path, cli::Marker::KeyringAllowed(&credentials)).and_then(|valid| {
+                if !valid || !has_config {
+                    return Ok(valid);
+                }
+                if !cli::login(home, &path, cli::Marker::Config(&config))? {
+                    return Ok(false);
+                }
+                identity = account_key(&config);
+                Ok(true)
+            });
+        if matches!(login, Ok(false)) {
+            continue;
+        }
+        let name = profiles::suffix(&key, ".claude-").filter(|_| key.parent() == Some(&home_key));
+        let mut profile = profiles::source(&key, name, primary, false);
+        seen.insert(key);
+        profile.path = path;
+        profile.blocked = login.err();
+        // Hidden directories remain manageable but cannot claim a visible login.
+        if let Some(id) = identity.filter(|_| !hidden.contains(&profile.id)) {
+            let index = *accounts.entry(id).or_insert(found.len());
+            if let Some(existing) = found.get_mut(index) {
+                existing.alternatives.push(profile);
+                continue;
+            }
+        }
+        found.push(LiveProfile {
+            profile,
+            alternatives: Vec::new(),
+        });
+    }
+    Ok(found)
+}
+
+#[derive(Deserialize)]
+struct PlanWindow {
+    utilization: Option<f64>,
+    utilization_precise: Option<f64>,
+    resets_at: Option<String>,
+}
+
+fn plan_window(raw: Option<PlanWindow>) -> Result<Option<Usage>, Failure> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let Some(used) = raw.utilization else {
+        return Ok(None);
+    };
+    if !(0.0..=100.0).contains(&used) {
+        return Err(Failure::InvalidResponse);
+    }
+    Ok(Some(Usage {
+        used_percentage: if used >= 100.0 {
+            used
+        } else {
+            raw.utilization_precise.unwrap_or(used)
+        },
+        resets_at: raw
+            .resets_at
+            .as_deref()
+            .map(quota::reset_time)
+            .transpose()?,
+    }))
+}
+
+#[derive(Deserialize)]
+struct Plan {
+    five_hour: Option<PlanWindow>,
+    seven_day: Option<PlanWindow>,
+}
+
+fn decode(bytes: &[u8]) -> Result<Vec<Value>, Failure> {
+    for event in serde_json::Deserializer::from_slice(bytes).into_iter::<Value>() {
+        let event = event?;
+        if event.get("type").and_then(Value::as_str) != Some("control_response")
+            || event
+                .pointer("/response/request_id")
+                .and_then(Value::as_str)
+                != Some("quota")
+        {
+            continue;
+        }
+        let data = event
+            .pointer("/response/response")
+            .ok_or(Failure::InvalidResponse)?;
+        if event.pointer("/response/subtype").and_then(Value::as_str) != Some("success")
+            || data
+                .pointer("/session/total_cost_usd")
+                .and_then(Value::as_f64)
+                != Some(0.0)
+        {
+            return Err(Failure::InvalidResponse);
+        }
+        match data.get("rate_limits_available").and_then(Value::as_bool) {
+            Some(false) => return Err(Failure::LoginRequired),
+            None => return Err(Failure::InvalidResponse),
+            Some(true) => {}
+        }
+        let plan = data
+            .get("rate_limits")
+            .filter(|v| !v.is_null())
+            .ok_or(Failure::Failed)?;
+        let plan = Plan::deserialize(plan)?;
+        let limits = Limits {
+            five_hour: plan_window(plan.five_hour)?,
+            seven_day: plan_window(plan.seven_day)?,
+        };
+        if !limits.valid() {
+            return Err(Failure::InvalidResponse);
+        }
+        return windows(&limits, now()?);
+    }
+    Err(Failure::InvalidResponse)
+}
+
+async fn usage(
+    program: &Path,
+    home: &Path,
+    profile: &profiles::Profile,
+) -> Result<Vec<Value>, Failure> {
+    // SDK control request only: no user turn, local transcript scan or project hooks.
+    const REQUEST: &[u8] = br#"{"type":"control_request","request_id":"quota","request":{"subtype":"get_usage","skip_behaviors":true}}
+"#;
+    let output = cli::run(program, home, 1024 * 1024, Some(REQUEST), |command| {
+        command
+            .args([
+                "--safe-mode",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "-p",
+            ])
+            .env("DISABLE_TELEMETRY", "1")
+            .env("DISABLE_ERROR_REPORTING", "1")
+            .env("DISABLE_AUTOUPDATER", "1");
+        #[cfg(target_os = "macos")]
+        command.env("PATH", "/usr/bin:/bin");
+        if profile.id != "default" {
+            command.env("CLAUDE_CONFIG_DIR", &profile.path);
+        }
+    })
+    .await?;
+    if !output.status.success() {
+        return Err(Failure::Failed);
+    }
+    decode(&output.stdout)
+}
+
+pub(super) async fn query(hidden: &HashSet<String>) -> io::Result<()> {
+    let Some(home) = cli::home() else {
+        return emit(&json!({"status":"discovery_failed"}));
+    };
+    let Some(program) = cli::executable(&home, "claude") else {
+        return read(hidden);
+    };
+    let Ok(groups) = live_profiles(&home, hidden) else {
+        return emit(&json!({"status":"discovery_failed"}));
+    };
+    if groups.is_empty() {
+        return read(hidden);
+    }
+    let profiles: Vec<_> = groups.iter().map(|group| &group.profile).collect();
+    emit(&json!({"provider":"claude", "profiles":profiles, "live":true}))?;
+    for LiveProfile {
+        profile,
+        alternatives,
+    } in groups
+    {
+        if hidden.contains(&profile.id) {
+            continue;
+        }
+        if let Some(error) = profile.blocked {
+            emit_result::<()>(&profile.id, None, Err(error))?;
+            continue;
+        }
+        // Bound the whole account below the widget's 20-second per-result deadline.
+        let result = tokio::time::timeout(std::time::Duration::from_secs(18), async {
+            let mut result = usage(&program, &home, &profile).await;
+            for alternate in alternatives {
+                if result.is_ok() {
+                    break;
+                }
+                result = usage(&program, &home, &alternate).await;
+            }
+            result
+        })
+        .await
+        .unwrap_or(Err(Failure::TimedOut));
+        emit_result(&profile.id, None, result)?;
+    }
+    Ok(())
+}
+
+fn read(hidden: &HashSet<String>) -> io::Result<()> {
     let Ok(entries) = discover() else {
         return emit(&json!({"status":"discovery_failed"}));
     };
