@@ -370,7 +370,50 @@ struct Plan {
     seven_day: Option<PlanWindow>,
 }
 
-fn decode(bytes: &[u8]) -> Result<Vec<Value>, Failure> {
+// A missing or gated offer does not establish a zero balance. Keep this optional
+// so a change in the promotion schema cannot invalidate the regular quotas.
+fn reset_credits(plan: &Value, at: u64) -> Option<Vec<Value>> {
+    #[derive(Deserialize)]
+    struct Offer {
+        eligible: Option<bool>,
+        grants: Vec<Grant>,
+    }
+    #[derive(Deserialize)]
+    struct Grant {
+        id: String,
+        resets_left: u32,
+        ends_at: Option<String>,
+        clears: Option<Vec<String>>,
+    }
+
+    let offer = Offer::deserialize(plan.get("cedar_ember")?).ok()?;
+    if offer.grants.is_empty() && offer.eligible != Some(true) {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    let mut credits = Vec::new();
+    for grant in offer.grants {
+        if grant.id.trim().is_empty() || !ids.insert(grant.id) {
+            return None;
+        }
+        let expiry = grant
+            .ends_at
+            .as_deref()
+            .map(quota::reset_time)
+            .transpose()
+            .ok()?;
+        if grant.resets_left == 0 || expiry.is_some_and(|end| end <= at) {
+            continue;
+        }
+        let fable = grant.clears.is_some_and(|kinds| {
+            !kinds.is_empty() && !kinds.iter().any(|kind| kind == "seven_day")
+        });
+        credits.push(json!({"left":grant.resets_left,"expires_at":expiry,"fable":fable}));
+    }
+    Some(credits)
+}
+
+fn decode(bytes: &[u8]) -> Result<Value, Failure> {
     for event in serde_json::Deserializer::from_slice(bytes).into_iter::<Value>() {
         let event = event?;
         if event.get("type").and_then(Value::as_str) != Some("control_response")
@@ -401,6 +444,8 @@ fn decode(bytes: &[u8]) -> Result<Vec<Value>, Failure> {
             .get("rate_limits")
             .filter(|v| !v.is_null())
             .ok_or(Failure::Failed)?;
+        let at = now()?;
+        let credits = reset_credits(plan, at);
         let plan = Plan::deserialize(plan)?;
         let limits = Limits {
             five_hour: plan_window(plan.five_hour)?,
@@ -409,16 +454,15 @@ fn decode(bytes: &[u8]) -> Result<Vec<Value>, Failure> {
         if !limits.valid() {
             return Err(Failure::InvalidResponse);
         }
-        return windows(&limits, now()?);
+        let windows = windows(&limits, at)?;
+        return Ok(
+            json!({"status":"ok", "collected_at":at, "windows":windows, "reset_credits":credits}),
+        );
     }
     Err(Failure::InvalidResponse)
 }
 
-async fn usage(
-    program: &Path,
-    home: &Path,
-    profile: &profiles::Profile,
-) -> Result<Vec<Value>, Failure> {
+async fn usage(program: &Path, home: &Path, profile: &profiles::Profile) -> Result<Value, Failure> {
     // SDK control request only: no user turn, local transcript scan or project hooks.
     const REQUEST: &[u8] = br#"{"type":"control_request","request_id":"quota","request":{"subtype":"get_usage","skip_behaviors":true}}
 "#;
@@ -491,7 +535,10 @@ pub(super) async fn query(hidden: &HashSet<String>) -> io::Result<()> {
         })
         .await
         .unwrap_or(Err(Failure::TimedOut));
-        emit_result(&profile.id, None, result)?;
+        match result {
+            Ok(reply) => emit_reply(&profile.id, None, reply)?,
+            Err(error) => emit_result::<()>(&profile.id, None, Err(error))?,
+        }
     }
     Ok(())
 }

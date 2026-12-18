@@ -16,6 +16,8 @@ end
 local function register(provider: string, title: string, icon: string, settingsKey: string, enabledKey: string?)
     local remaining = provider == "antigravity" or provider == "grok"
     local claude = provider == "claude"
+    local rawLabel = if claude then tern.kv.get("claudeDefaultLabel") else nil
+    local defaultLabel = if type(rawLabel) == "string" and rawLabel:match("%S") and #rawLabel <= 200 then rawLabel else nil
     local prefs: Settings = tern.kv.get(settingsKey) or { order = {}, hidden = {}, preferred = {} }
     local state: card.State = { host = host, title = title, provider = provider,
         enabled = not enabledKey or tern.kv.get(enabledKey) == true,
@@ -36,7 +38,8 @@ local function register(provider: string, title: string, icon: string, settingsK
                 tern.kv.set(settingsKey, prefs)
                 tern.kv.set("preferred", nil)
             end
-            local account: Account = byId[id] or { id = id, label = profile.label, status = "checking" }
+            local label = if id == "default" and defaultLabel then defaultLabel else profile.label
+            local account: Account = byId[id] or { id = id, label = label, status = "checking" }
             account.status = if prefs.hidden[id] then "hidden" elseif rejectedUntil[id] then "login_required" else "checking"
             account.preferred = prefs.preferred[id]
             fresh[id] = account
@@ -79,7 +82,7 @@ local function register(provider: string, title: string, icon: string, settingsK
                 or (old and reply.owner and old.owner ~= reply.owner) then
                 account.snapshot = nil
             end
-            if account == state.accounts[state.index] then state.page = 1 end
+            if not state.managing or account == state.accounts[state.index] then state.page = 1 end
         end
         tern.chrome.refresh()
     end
@@ -114,6 +117,7 @@ local function register(provider: string, title: string, icon: string, settingsK
             return
         end
         state.busy = true
+        if not state.managing then state.page = 1 end
         state.issue = nil
         state.refreshAfter = tern.now() + (if state.statusLine then 5000 else 30000)
         for id, untilMs in rejectedUntil do
@@ -151,6 +155,7 @@ local function register(provider: string, title: string, icon: string, settingsK
                 tern.kv.set(enabledKey, nil)
                 if schedule then schedule:cancel(); schedule = nil end
                 state.enabled = false
+                state.managing = false
                 state.statusLine = nil
                 table.clear(rejectedUntil)
                 state.accounts, byId = {}, {}
@@ -161,10 +166,22 @@ local function register(provider: string, title: string, icon: string, settingsK
             return
         end
         if not state.enabled then return end
+        if ev.row == "status" and (ev.act == "settings" or ev.act == "done") then
+            state.managing, state.page = ev.act == "settings", 1
+            tern.chrome.refresh()
+            return
+        end
+        if ev.row == "overview" and not state.managing then
+            -- Repeated clicks on the same button must select the same page.
+            state.page = tonumber(ev.act:match("^%d+$")) or 1
+            tern.chrome.refresh()
+            return
+        end
         if ev.act == "refresh" and ev.row == "status" and not state.busy and tern.now() >= state.refreshAfter then
             table.clear(rejectedUntil)
             return refresh()
         end
+        if not state.managing then return end
         local accounts, index = state.accounts, state.index
         local account = accounts[index]
         if not account then return end

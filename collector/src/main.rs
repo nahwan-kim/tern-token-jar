@@ -135,8 +135,11 @@ async fn run(provider: &str, hidden: &HashSet<String>) -> io::Result<()> {
         }
         let result = match &mut source {
             Source::Codex(logins) => {
-                let result = codex::collect(&profile, logins).await;
-                emit_result(&profile.id, logins.current.as_deref(), result)?;
+                let reply = match codex::collect(&profile, logins).await {
+                    Ok(reply) => reply,
+                    Err(error) => serde_json::to_value(error)?,
+                };
+                emit_reply(&profile.id, logins.current.as_deref(), reply)?;
                 continue;
             }
             Source::Antigravity(program) => antigravity::collect(program, &profile).await,

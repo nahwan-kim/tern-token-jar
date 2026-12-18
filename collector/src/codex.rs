@@ -91,7 +91,7 @@ impl Session {
         Err(Failure::Failed)
     }
 
-    async fn read(mut self, logins: &mut Logins) -> Result<Vec<quota::Window>, Failure> {
+    async fn read(mut self, logins: &mut Logins) -> Result<Value, Failure> {
         self.request(&json!({
             "id": 1, "method": "initialize",
             "params": {"clientInfo": {
@@ -129,14 +129,57 @@ impl Session {
                 "id": 3, "method": "account/rateLimits/read", "params": null
             }))
             .await?;
-        quota::decode(&limits)
+        let windows = quota::decode(&limits)?;
+        let at = crate::now()?;
+        Ok(json!({"status":"ok", "collected_at":at, "windows":windows,
+            "codex_reset":reset_summary(&limits, at)}))
     }
 }
 
-pub(super) async fn collect(
-    profile: &Profile,
-    logins: &mut Logins,
-) -> Result<Vec<quota::Window>, Failure> {
+fn integer(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+// The details can be partial. Only the account summary establishes the balance.
+fn reset_summary(limits: &Value, at: u64) -> Option<Value> {
+    let summary = limits.get("rateLimitResetCredits")?;
+    let count = integer(
+        summary
+            .get("availableCount")
+            .or_else(|| summary.get("available_count"))?,
+    )?;
+    let mut expiry = None;
+    if count > 0 {
+        for credit in summary
+            .get("credits")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if credit
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s != "available")
+            {
+                continue;
+            }
+            let end = ["expiresAt", "expires_at", "resetsAt", "resetAt", "reset_at"]
+                .iter()
+                .find_map(|key| {
+                    let raw = credit.get(*key)?;
+                    integer(raw)
+                        .map(|n| if n > 100_000_000_000 { n / 1000 } else { n })
+                        .or_else(|| quota::reset_time(raw.as_str()?).ok())
+                });
+            if let Some(end) = end.filter(|&t| t > at && t <= 253_402_300_799) {
+                expiry = Some(expiry.map_or(end, |previous: u64| previous.min(end)));
+            }
+        }
+    }
+    Some(json!({"left":count,"expires_at":expiry}))
+}
+
+pub(super) async fn collect(profile: &Profile, logins: &mut Logins) -> Result<Value, Failure> {
     logins.current = None;
     let program = executable()?;
     let cwd = tempfile::tempdir()?;
@@ -177,9 +220,9 @@ pub(super) async fn collect(
     } else {
         child.kill().await?;
     }
-    let windows = result.map_err(|_| Failure::TimedOut)??;
+    let reply = result.map_err(|_| Failure::TimedOut)??;
     if let Some(id) = &logins.current {
         logins.seen.insert(id.clone());
     }
-    Ok(windows)
+    Ok(reply)
 }

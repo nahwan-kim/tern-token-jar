@@ -22,6 +22,7 @@ local function validList(reply: any, provider: string): boolean
 end
 
 local function validResult(reply: any, provider: string): boolean
+    local codex = provider == "codex"
     local allowsMissing = provider == "antigravity"
     local remaining = allowsMissing or provider == "grok"
     if type(reply.id) ~= "string" or type(reply.status) ~= "string" then return false end
@@ -29,6 +30,17 @@ local function validResult(reply: any, provider: string): boolean
         return failures[reply.status] == true
     end
     if type(reply.collected_at) ~= "number" or type(reply.windows) ~= "table" or #reply.windows == 0 then return false end
+    local summary = reply.codex_reset
+    if summary ~= nil and (not codex or type(summary) ~= "table"
+        or type(summary.left) ~= "number" or summary.left < 0 or summary.left % 1 ~= 0
+        or (summary.expires_at ~= nil and type(summary.expires_at) ~= "number")) then return false end
+    if reply.reset_credits ~= nil then
+        if provider ~= "claude" or type(reply.reset_credits) ~= "table" then return false end
+        for _, credit in reply.reset_credits do
+            if type(credit) ~= "table" or type(credit.left) ~= "number" or credit.left < 0 or credit.left % 1 ~= 0
+                or type(credit.fable) ~= "boolean" or (credit.expires_at ~= nil and type(credit.expires_at) ~= "number") then return false end
+        end
+    end
     for _, w in reply.windows do
         if type(w) ~= "table" or type(w.group) ~= "string" or type(w.slot) ~= "string"
             or (w.minutes ~= nil and type(w.minutes) ~= "number")
