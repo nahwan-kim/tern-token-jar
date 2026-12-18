@@ -1,6 +1,6 @@
 schema = 1
 id = "token-jar"
 name = "Token Jar for Tern"
-version = "0.1.1"
+version = "0.1.2"
 description = "Codex·Claude·Antigravity·Grok의 계정별 잔여율과 한도 초기화 시각을 표시합니다."
 host = "plugin/host.luau"
