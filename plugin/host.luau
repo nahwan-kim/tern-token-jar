@@ -1,12 +1,12 @@
 --!strict
--- The daemon is the only writer. Window replicas receive the rendered card, not login data.
+-- Only the daemon writes account settings. Windows return names, not login data.
 local card = require("./card")
 local collect = require("./collector")
 local verify = require("./platform")
 type Account = card.Account
 type Profile = { id: string, label: string, active: boolean }
 type Settings = { order: { string }, hidden: { [string]: boolean? }, preferred: { [string]: string },
-    signedOut: { [string]: number? }? }
+    signedOut: { [string]: number? }?, labels: { [string]: string? }? }
 
 -- A local alias distinguishes sources without publishing a machine name.
 local function register(provider: string, title: string, icon: string, settingsKey: string, enabledKey: string?)
@@ -15,6 +15,8 @@ local function register(provider: string, title: string, icon: string, settingsK
     local rawLabel = if claude then tern.kv.get("claudeDefaultLabel") else nil
     local defaultLabel = if type(rawLabel) == "string" and rawLabel:match("%S") and #rawLabel <= 200 then rawLabel else nil
     local prefs: Settings = tern.kv.get(settingsKey) or { order = {}, hidden = {}, preferred = {} }
+    local labels: { [string]: string? } = prefs.labels or {}
+    local original: { [string]: string } = {}
     -- Some CLIs keep a discoverable config folder after logout. A fresh login restores it.
     local signedOut: { [string]: number? } = prefs.signedOut or {}
     local state: card.State = { title = title, provider = provider,
@@ -27,6 +29,7 @@ local function register(provider: string, title: string, icon: string, settingsK
 
     local function discover(profiles: { Profile }, scanned: boolean)
         local previous = state.accounts[state.index]
+        table.clear(original)
         local fresh: { [string]: Account } = {}
         local legacy = provider == "codex" and tern.kv.get("preferred")
         for _, profile in profiles do
@@ -38,6 +41,8 @@ local function register(provider: string, title: string, icon: string, settingsK
             end
             local label = if id == "default" and defaultLabel then defaultLabel else profile.label
             local account: Account = byId[id] or { id = id, label = label, status = "checking" }
+            original[id] = label
+            account.label = labels[id] or label
             account.status = if prefs.hidden[id] then "hidden" elseif rejectedUntil[id] then "login_required" else "checking"
             account.preferred = prefs.preferred[id]
             fresh[id] = account
@@ -62,6 +67,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         for _, profile in profiles do append(profile.id) end
         byId = fresh
         state.accounts = ordered
+        if #ordered == 0 and not state.pending then state.renaming = false end
         if #ordered == 0 or state.statusLine then state.removing = false end
         state.index = if previous then table.find(ordered, previous) or 1 else 1
         if previous ~= ordered[state.index] then state.page, state.expanded = 1, false end
@@ -151,8 +157,60 @@ local function register(provider: string, title: string, icon: string, settingsK
         collect(provider, hidden, receive, finish)
     end
 
-    -- Authentication stays inside a user-facing PTY. Only its block ID and exit code reach us.
-    local function manage(window: string?, target: Account?)
+    local function rename(target: Account, window: string?, cx: EffectCx)
+        local key = "rename:" .. provider
+        local started = tern.now()
+        local token = tostring(started) .. ":" .. target.id
+        local opened = pcall(function()
+            tern.kv.set(key, { token = token, window = window, label = target.label, title = title })
+            cx:open("tern-token-jar:rename/" .. provider, { window = window })
+        end)
+        if not opened then
+            pcall(tern.kv.set, key, nil)
+            state.notice = "이름 변경 창을 열지 못했습니다. 다시 시도하세요."
+            tern.chrome.refresh()
+            return
+        end
+        state.pending, state.notice = "이름 입력 중", nil
+        tern.chrome.refresh()
+        -- Only the host applies the window's answer to account preferences.
+        local function receiveName()
+            local ok, reply = pcall(tern.kv.get, key)
+            if ok and reply and reply.token == token and not reply.done and tern.now() - started < 120000 then
+                tern.timer(250, receiveName)
+                return
+            end
+            state.pending = nil
+            if #state.accounts == 0 then state.renaming = false end
+            if not pcall(tern.kv.set, key, nil) or not ok then
+                state.notice = "이름 변경 결과를 확인하지 못했습니다. 다시 시도하세요."
+            elseif not reply or reply.token ~= token or not reply.done then
+                state.notice = "이름 변경 시간이 지났습니다. 다시 선택하세요."
+            elseif reply.value ~= nil then
+                local id = target.id
+                if byId[id] ~= target then
+                    state.notice = "계정 목록이 변경됐습니다. 다시 선택하세요."
+                else
+                    local updated = table.clone(labels)
+                    updated[id] = if reply.value == "" or reply.value == original[id] then nil else reply.value
+                    local nextPrefs = table.clone(prefs)
+                    nextPrefs.labels = updated
+                    if pcall(tern.kv.set, settingsKey, nextPrefs) then
+                        prefs, labels = nextPrefs, updated
+                        target.label = labels[id] or original[id]
+                        state.renaming = false
+                    else
+                        state.notice = "이름을 저장하지 못했습니다. 다시 시도하세요."
+                    end
+                end
+            end
+            tern.chrome.refresh()
+        end
+        tern.timer(250, receiveName)
+    end
+
+    -- Authentication stays inside a user-facing PTY. Only tab metadata and exit status reach us.
+    local function manage(window: string?, target: Account?, cx: EffectCx)
         if window == nil then
             state.notice = "요청한 창을 찾지 못했습니다. 위젯을 다시 여세요."
             tern.chrome.refresh()
@@ -164,9 +222,11 @@ local function register(provider: string, title: string, icon: string, settingsK
         tern.chrome.refresh()
         local function complete(problem: string?)
             state.pending, state.notice = nil, problem
+            if not target then pcall(tern.kv.set, "addTab:" .. provider, nil) end
             if not problem and target then
                 local id = target.id
                 signedOut[id] = os.time()
+                labels[id] = nil
                 prefs.signedOut = signedOut
                 byId[id], prefs.hidden[id], prefs.preferred[id] = nil, nil, nil
                 local position = table.find(prefs.order, id)
@@ -184,12 +244,24 @@ local function register(provider: string, title: string, icon: string, settingsK
         end
         local function launch(binary: string?)
             if not binary then return complete("수집기 파일과 설치 버전을 확인하세요.") end
-            local args = { "tern", "new", "tab", "--window", window, "--cwd", tern.plugin.dir,
+            local args = { "tern", "new", "tab", "--json", "--window", window, "--cwd", tern.plugin.dir,
                 "--", binary, "account", provider, if target then "remove" else "add" }
             if target then table.insert(args, target.id) end
             local function opened(result: ProcessResult)
-                local block = result.stdout:match("^(%d+)%s*$")
-                if result.timed_out or result.status ~= 0 or not block then return complete("새 탭을 열지 못했습니다. tern 실행 경로를 확인하세요.") end
+                local ok, openedTab = pcall(tern.json.decode, result.stdout)
+                if result.timed_out or result.status ~= 0 or not ok or type(openedTab) ~= "table"
+                    or type(openedTab.block) ~= "number" or type(openedTab.tab) ~= "number" then
+                    return complete("새 탭을 열지 못했습니다. tern 실행 경로를 확인하세요.")
+                end
+                local block = string.format("%.0f", openedTab.block)
+                if not target then
+                    -- Placement is optional; it must not interrupt the login completion callback.
+                    local placed = pcall(function()
+                        tern.kv.set("addTab:" .. provider, { window = window, tab = openedTab.tab, pane = openedTab.block, at = os.time() })
+                        cx:open("tern-token-jar:add/" .. provider, { window = window })
+                    end)
+                    if not placed then cx:toast("warning", "계정 추가 탭을 맨 위로 옮기지 못했습니다.") end
+                end
                 local function ended(exit: ProcessResult)
                     if not exit.timed_out and exit.status == 0 then return complete(nil) end
                     complete("작업을 마치지 못했습니다. 새 탭과 로그인 상태를 확인하세요.")
@@ -215,7 +287,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         render = function() return card.render(state) end,
     })
 
-    tern.on("widget_action", function(ev: WidgetActionEvent)
+    tern.on("widget_action", function(ev: WidgetActionEvent, cx: EffectCx)
         if ev.widget ~= provider then return end
         if state.pending then return end
         if enabledKey and ev.row == "service" and not state.busy then
@@ -228,7 +300,7 @@ local function register(provider: string, title: string, icon: string, settingsK
                 if schedule then schedule:cancel(); schedule = nil end
                 state.enabled = false
                 state.managing = false
-                state.removing, state.notice = false, nil
+                state.removing, state.renaming, state.notice = false, false, nil
                 state.statusLine = nil
                 table.clear(rejectedUntil)
                 state.accounts, byId = {}, {}
@@ -240,7 +312,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         end
         if not state.enabled then return end
         if ev.row == "status" and (ev.act == "settings" or ev.act == "done") then
-            state.removing, state.notice = false, nil
+            state.removing, state.renaming, state.notice = false, false, nil
             state.managing, state.page, state.expanded = ev.act == "settings", 1, false
             tern.chrome.refresh()
             return
@@ -256,23 +328,29 @@ local function register(provider: string, title: string, icon: string, settingsK
             return refresh()
         end
         if not state.managing then return end
-        if state.removing then
+        if state.removing or state.renaming then
             if ev.row == "status" and ev.act == "cancel" then
-                state.removing = false
+                state.removing, state.renaming, state.notice = false, false, nil
                 tern.chrome.refresh()
                 return
-            elseif ev.act == "remove" and not state.busy and not state.statusLine then
+            elseif state.renaming and ev.act == "rename" then
+                local id = ev.row:match("^rename:(.+)$")
+                local target = if id then byId[id] else nil
+                if target and table.find(state.accounts, target) then rename(target, ev.window, cx) end
+                return
+            elseif state.removing and ev.act == "remove" and not state.busy and not state.statusLine then
                 local id = ev.row:match("^remove:(.+)$")
                 local target = if id then byId[id] else nil
                 if target and not signedOut[target.id] and target.status ~= "profile_permissions" then
-                    manage(ev.window, target)
+                    manage(ev.window, target, cx)
                 end
                 return
             elseif ev.act ~= "list" then return end
         elseif ev.row == "manage" and not state.busy then
-            if ev.act == "add" then return manage(ev.window, nil) end
-            if ev.act == "removeList" and not state.statusLine and #state.accounts > 0 then
-                state.removing, state.expanded, state.notice = true, false, nil
+            if ev.act == "add" then return manage(ev.window, nil, cx) end
+            if #state.accounts > 0 and (ev.act == "renameList" or (ev.act == "removeList" and not state.statusLine)) then
+                state.renaming, state.removing = ev.act == "renameList", ev.act == "removeList"
+                state.expanded, state.notice = false, nil
                 tern.chrome.refresh()
             end
             return

@@ -6,6 +6,7 @@ trap 'rm -rf "$root"' EXIT
 fixture=$root/crates/plugins/fixtures/token-jar
 mkdir -p "$fixture/plugin" "$fixture/bin" "$fixture/archive" "$root/crates/tern" "$root/home"
 cp plugin.toml "$fixture/"
+cp plugin/window.luau "$fixture/plugin/"
 {
   echo 'local function module(tern)'
   cat plugin/platform.luau

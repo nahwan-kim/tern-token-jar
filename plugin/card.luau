@@ -9,7 +9,7 @@ export type State = {
     title: string, provider: string, enabled: boolean,
     accounts: { Account }, index: number, page: number, expanded: boolean?,
     busy: boolean, refreshAfter: number, issue: string?, statusLine: boolean?, managing: boolean?,
-    removing: boolean?, pending: string?, notice: string?,
+    removing: boolean?, renaming: boolean?, pending: string?, notice: string?,
 }
 
 local messages: { [string]: string } = {
@@ -248,7 +248,10 @@ local function controls(state: State, rows: { WidgetCardRow })
     local count = #state.accounts
     local first = math.floor((state.index - 1) / pageSize) * pageSize + 1
     local last = math.min(first + pageSize - 1, count)
-    if state.removing then
+    if state.renaming then
+        table.insert(rows, { text = "위젯에서만 이름이 바뀝니다.", tone = "muted" })
+        table.insert(rows, { text = "이름을 비우면 원래 이름으로 돌아갑니다.", tone = "muted" })
+    elseif state.removing then
         table.insert(rows, { text = "로그아웃할 계정을 선택하세요.", tone = "warn" })
         table.insert(rows, { text = "새 탭에서 확인하기 전에는 변경되지 않습니다.", tone = "muted" })
     elseif count > 1 then
@@ -259,6 +262,11 @@ local function controls(state: State, rows: { WidgetCardRow })
             table.insert(rows, { text = string.rep("─", 21), tone = "muted" })
         end
         local item = state.accounts[i]
+        if state.renaming then
+            table.insert(rows, { id = "rename:" .. item.id, label = item.label, text = "",
+                actions = { { id = "rename", label = "이름 변경" } } })
+            continue
+        end
         if state.removing then
             table.insert(rows, { id = "remove:" .. item.id, label = item.label,
                 text = if item.status == "profile_permissions" then "폴더 권한 확인" elseif state.busy then "조회 중" else "",
@@ -299,7 +307,7 @@ local function render(state: State): WidgetView
     view.card = rows
     if state.pending then
         table.insert(rows, { label = state.title, text = state.pending, tone = "accent" })
-        table.insert(rows, { text = "새 탭에서 마치면 목록을 갱신합니다.", tone = "muted" })
+        table.insert(rows, { text = if state.renaming then "Enter로 저장 · Esc로 취소" else "새 탭에서 마치면 목록을 갱신합니다.", tone = "muted" })
         return view
     elseif state.notice then
         table.insert(rows, { text = state.notice, tone = "warn" })
@@ -323,8 +331,8 @@ local function render(state: State): WidgetView
         table.insert(rows, { id = "status", label = if state.busy then "조회 중" else nil, text = "", actions = actions })
         return view
     end
-    if state.removing then
-        table.insert(rows, { id = "status", label = state.title, text = "계정 제거",
+    if state.removing or state.renaming then
+        table.insert(rows, { id = "status", label = state.title, text = if state.renaming then "표시 이름 변경" else "계정 제거",
             actions = { { id = "cancel", label = "취소" } } })
         controls(state, rows)
         return view
@@ -333,10 +341,11 @@ local function render(state: State): WidgetView
         actions = { { id = "done", label = "✓ 완료" } } })
     if not state.busy then
         local actions: { WidgetCardButton } = { { id = "add", label = "+ 계정 추가" } }
+        if account then table.insert(actions, { id = "renameList", label = "이름 변경" }) end
         if account and not state.statusLine then
             table.insert(actions, { id = "removeList", label = "계정 제거" })
         end
-        table.insert(rows, { id = "manage", text = state.title, tone = "accent", actions = actions })
+        table.insert(rows, { id = "manage", text = if account then "" else state.title, tone = "accent", actions = actions })
     end
     if state.provider ~= "codex" and not state.busy then
         table.insert(rows, { id = "service", text = if state.statusLine then "상태줄 · 30초마다 확인" else "자동 조회",
