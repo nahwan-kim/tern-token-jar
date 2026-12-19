@@ -2,9 +2,11 @@
 -- The daemon is the only writer. Window replicas receive the rendered card, not login data.
 local card = require("./card")
 local collect = require("./collector")
+local verify = require("./platform")
 type Account = card.Account
 type Profile = { id: string, label: string, active: boolean }
-type Settings = { order: { string }, hidden: { [string]: boolean? }, preferred: { [string]: string } }
+type Settings = { order: { string }, hidden: { [string]: boolean? }, preferred: { [string]: string },
+    signedOut: { [string]: number? }? }
 
 -- A local alias distinguishes sources without publishing a machine name.
 local function register(provider: string, title: string, icon: string, settingsKey: string, enabledKey: string?)
@@ -13,6 +15,8 @@ local function register(provider: string, title: string, icon: string, settingsK
     local rawLabel = if claude then tern.kv.get("claudeDefaultLabel") else nil
     local defaultLabel = if type(rawLabel) == "string" and rawLabel:match("%S") and #rawLabel <= 200 then rawLabel else nil
     local prefs: Settings = tern.kv.get(settingsKey) or { order = {}, hidden = {}, preferred = {} }
+    -- Some CLIs keep a discoverable config folder after logout. A fresh login restores it.
+    local signedOut: { [string]: number? } = prefs.signedOut or {}
     local state: card.State = { title = title, provider = provider,
         enabled = not enabledKey or tern.kv.get(enabledKey) == true,
         accounts = {}, index = 1, page = 1, busy = false, refreshAfter = 0 }
@@ -21,7 +25,7 @@ local function register(provider: string, title: string, icon: string, settingsK
     local retry = 60
     local rejectedUntil: { [string]: number? } = {}
 
-    local function discover(profiles: { Profile })
+    local function discover(profiles: { Profile }, scanned: boolean)
         local previous = state.accounts[state.index]
         local fresh: { [string]: Account } = {}
         local legacy = provider == "codex" and tern.kv.get("preferred")
@@ -38,10 +42,18 @@ local function register(provider: string, title: string, icon: string, settingsK
             account.preferred = prefs.preferred[id]
             fresh[id] = account
         end
+        local changed = false
+        for id in signedOut do
+            if scanned and not fresh[id] and not claude then
+                signedOut[id] = nil
+                changed = true
+            end
+        end
+        if changed then tern.kv.set(settingsKey, prefs) end
         local ordered: { Account } = {}
         local included: { [string]: boolean } = {}
         local function append(id: string)
-            if fresh[id] and not included[id] then
+            if fresh[id] and not included[id] and not signedOut[id] then
                 table.insert(ordered, fresh[id])
                 included[id] = true
             end
@@ -50,6 +62,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         for _, profile in profiles do append(profile.id) end
         byId = fresh
         state.accounts = ordered
+        if #ordered == 0 or state.statusLine then state.removing = false end
         state.index = if previous then table.find(ordered, previous) or 1 else 1
         if previous ~= ordered[state.index] then state.page, state.expanded = 1, false end
     end
@@ -61,12 +74,20 @@ local function register(provider: string, title: string, icon: string, settingsK
                 byId = {}
             end
             state.statusLine = statusLine
-            discover(reply.profiles)
+            discover(reply.profiles, reply.status ~= "missing_cli")
             if #reply.profiles == 0 then state.issue = reply.status end
         else
             local account = byId[reply.id]
             if not account or account.status ~= "checking" then state.issue = "invalid_response"; return end
             account.status = reply.status
+            local removedAt = signedOut[account.id]
+            local authenticated = reply.status == "ok" or reply.status == "duplicate"
+                or reply.status == "unsupported_account" or reply.status == "unavailable"
+            if removedAt and (if state.statusLine then (reply.collected_at or 0) > removedAt else authenticated) then
+                signedOut[account.id] = nil
+                tern.kv.set(settingsKey, prefs)
+                table.insert(state.accounts, account)
+            end
             if remaining and reply.status == "login_required" then rejectedUntil[reply.id] = tern.now() + 900000 end
             local old = account.snapshot
             if reply.status == "ok" or reply.status == "stale" then
@@ -85,6 +106,7 @@ local function register(provider: string, title: string, icon: string, settingsK
     local function finish(issue: string?)
         state.busy = false
         state.issue = issue or state.issue
+        if #state.accounts == 0 and not state.issue then state.issue = "login_required" end
         local failed = state.issue ~= nil
         local login = state.issue == "login_required"
         for _, account in state.accounts do
@@ -129,6 +151,61 @@ local function register(provider: string, title: string, icon: string, settingsK
         collect(provider, hidden, receive, finish)
     end
 
+    -- Authentication stays inside a user-facing PTY. Only its block ID and exit code reach us.
+    local function manage(window: string?, target: Account?)
+        if window == nil then
+            state.notice = "요청한 창을 찾지 못했습니다. 위젯을 다시 여세요."
+            tern.chrome.refresh()
+            return
+        end
+        if schedule then schedule:cancel(); schedule = nil end
+        state.removing, state.expanded, state.notice = false, false, nil
+        state.pending = if target then target.label .. " · 제거 확인 중" else "로그인 대기 중"
+        tern.chrome.refresh()
+        local function complete(problem: string?)
+            state.pending, state.notice = nil, problem
+            if not problem and target then
+                local id = target.id
+                signedOut[id] = os.time()
+                prefs.signedOut = signedOut
+                byId[id], prefs.hidden[id], prefs.preferred[id] = nil, nil, nil
+                local position = table.find(prefs.order, id)
+                if position then table.remove(prefs.order, position) end
+                tern.kv.set(settingsKey, prefs)
+                local index = table.find(state.accounts, target)
+                if index then table.remove(state.accounts, index) end
+                state.index = math.clamp(state.index, 1, math.max(1, #state.accounts))
+            end
+            if not problem then
+                table.clear(rejectedUntil)
+                state.refreshAfter = 0
+            end
+            refresh()
+        end
+        local function launch(binary: string?)
+            if not binary then return complete("수집기 파일과 설치 버전을 확인하세요.") end
+            local args = { "tern", "new", "tab", "--window", window, "--cwd", tern.plugin.dir,
+                "--", binary, "account", provider, if target then "remove" else "add" }
+            if target then table.insert(args, target.id) end
+            local function opened(result: ProcessResult)
+                local block = result.stdout:match("^(%d+)%s*$")
+                if result.timed_out or result.status ~= 0 or not block then return complete("새 탭을 열지 못했습니다. tern 실행 경로를 확인하세요.") end
+                local function ended(exit: ProcessResult)
+                    if not exit.timed_out and exit.status == 0 then return complete(nil) end
+                    complete("작업을 마치지 못했습니다. 새 탭과 로그인 상태를 확인하세요.")
+                end
+                local wait = { "tern", "wait", block, "--window", window, "--until", "exit", "--timeout", "600" }
+                if not pcall(tern.process.run, wait, { timeout_ms = 605000 }, ended) then
+                    complete("새 탭에서 마친 뒤 새로고침하세요.")
+                end
+            end
+            if not pcall(tern.process.run, args, { timeout_ms = 10000 }, opened) then
+                complete("tern 명령을 실행할 수 없습니다. 실행 경로를 확인하세요.")
+            end
+        end
+        if not pcall(verify, launch) then complete("수집기 설치를 확인하세요.") end
+    end
+
     local styles: { WidgetStyle } = { "text", "bar", "ring" }
     tern.chrome.widget(provider, {
         name = title,
@@ -140,6 +217,7 @@ local function register(provider: string, title: string, icon: string, settingsK
 
     tern.on("widget_action", function(ev: WidgetActionEvent)
         if ev.widget ~= provider then return end
+        if state.pending then return end
         if enabledKey and ev.row == "service" and not state.busy then
             if ev.act == "enable" and not state.enabled then
                 tern.kv.set(enabledKey, true)
@@ -150,6 +228,7 @@ local function register(provider: string, title: string, icon: string, settingsK
                 if schedule then schedule:cancel(); schedule = nil end
                 state.enabled = false
                 state.managing = false
+                state.removing, state.notice = false, nil
                 state.statusLine = nil
                 table.clear(rejectedUntil)
                 state.accounts, byId = {}, {}
@@ -161,6 +240,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         end
         if not state.enabled then return end
         if ev.row == "status" and (ev.act == "settings" or ev.act == "done") then
+            state.removing, state.notice = false, nil
             state.managing, state.page, state.expanded = ev.act == "settings", 1, false
             tern.chrome.refresh()
             return
@@ -176,6 +256,27 @@ local function register(provider: string, title: string, icon: string, settingsK
             return refresh()
         end
         if not state.managing then return end
+        if state.removing then
+            if ev.row == "status" and ev.act == "cancel" then
+                state.removing = false
+                tern.chrome.refresh()
+                return
+            elseif ev.act == "remove" and not state.busy and not state.statusLine then
+                local id = ev.row:match("^remove:(.+)$")
+                local target = if id then byId[id] else nil
+                if target and not signedOut[target.id] and target.status ~= "profile_permissions" then
+                    manage(ev.window, target)
+                end
+                return
+            elseif ev.act ~= "list" then return end
+        elseif ev.row == "manage" and not state.busy then
+            if ev.act == "add" then return manage(ev.window, nil) end
+            if ev.act == "removeList" and not state.statusLine and #state.accounts > 0 then
+                state.removing, state.expanded, state.notice = true, false, nil
+                tern.chrome.refresh()
+            end
+            return
+        end
         local accounts = state.accounts
         local index = state.index
         if ev.act == "toggle" or ev.act == "up" or ev.act == "down" or ev.act == "list" or ev.act == "limits" then

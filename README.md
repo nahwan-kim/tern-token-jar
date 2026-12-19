@@ -1,4 +1,4 @@
-# Token Jar for Tern (`v0.1.3`)
+# Token Jar for Tern (`v0.1.4`)
 
 Token Jar for Tern은 네 AI 서비스의 한도와 초기화 시각을 Tern 호스트 위젯에 보여 주는 플러그인입니다. Rust나 Swift, 별도의 Token Jar 앱은 설치하지 않아도 됩니다.
 
@@ -24,7 +24,7 @@ Token Jar for Tern은 네 AI 서비스의 한도와 초기화 시각을 Tern 호
 tern plugin install github.com/nahwan-kim/tern-token-jar
 ```
 
-설치한 뒤 `tern plugin list`에 `token-jar 0.1.3`가 나오는지 확인하세요. 기존 설치를 교체해 업데이트할 때만 `--force`를 붙입니다.
+설치한 뒤 `tern plugin list`에 `token-jar 0.1.4`가 나오는지 확인하세요. 기존 설치를 교체해 업데이트할 때만 `--force`를 붙입니다.
 
 저장소 전체와 수집기 6개가 함께 설치됩니다. 플러그인은 호스트의 운영체제와 CPU에 맞는 수집기를 고르고 실행 파일 형식과 SHA-256을 확인합니다. macOS 바이너리는 Developer ID 서명과 공증이 되어 있지 않으므로, 보안 기능에 막히면 진행을 멈추세요.
 
@@ -34,7 +34,7 @@ tern plugin install github.com/nahwan-kim/tern-token-jar
 
 ### 1. 내 환경 확인하고 파일 받기
 
-[GitHub Releases](https://github.com/nahwan-kim/tern-token-jar/releases/tag/v0.1.3)의 `v0.1.3`에서 내 환경에 맞는 **압축 파일 1개**와 `SHA256SUMS`를 새 폴더에 받으세요. `Source code` 파일은 받지 마세요.
+[GitHub Releases](https://github.com/nahwan-kim/tern-token-jar/releases/tag/v0.1.4)의 `v0.1.4`에서 내 환경에 맞는 **압축 파일 1개**와 `SHA256SUMS`를 새 폴더에 받으세요. `Source code` 파일은 받지 마세요.
 
 터미널이나 PowerShell에서 아래 명령으로 운영체제와 아키텍처를 확인합니다.
 
@@ -89,7 +89,7 @@ tar -xzf .\token-jar-Windows-AMD64.tar.gz
 tern plugin install .\token-jar\Windows-AMD64
 ```
 
-설치 후 `tern plugin list`에서 `token-jar 0.1.3`를 확인하세요.
+설치 후 `tern plugin list`에서 `token-jar 0.1.4`를 확인하세요.
 
 - 업데이트할 때만 새 패키지의 설치 명령 맨 뒤에 `--force`를 붙이세요. 기존 설치본을 교체합니다.
 - 삭제하려면 먼저 Claude 상태줄에서 수집기 호출을 제거한 뒤 `tern plugin remove token-jar`를 실행하세요.
@@ -108,6 +108,10 @@ Tern 명령 팔레트에서 `위젯 편집`을 열고, 호스트에 필요한 �
 위젯을 클릭하면 계정별로 남은 한도를 막대와 숫자로 표시합니다. 초기화 시각은 조회하는 컴퓨터 기준입니다. `설정`에서 계정 이름 옆의 `↑`와 `↓`로 위치를 바꾸세요. 목록에서 위에 있는 계정이 하단 바에서는 왼쪽에 표시됩니다. 한도가 여러 개면 해당 계정 아래의 `한도 변경`을 눌러 하단 바에 표시할 한도를 고르세요. `숨기기`는 해당 계정을 조회 대상에서 뺍니다. 다시 보려면 `다시 표시`를 누르세요. Claude 상태줄의 기록은 위젯에서 숨겨도 계속됩니다.
 
 ## 서비스별 설정
+
+위젯의 **설정 → + 계정 추가**를 누르면 새 Tern 탭이 열립니다. 영문·숫자·밑줄·하이픈으로 새 이름을 1～12자 입력하고 공식 CLI에서 로그인하세요. 기존 폴더는 덮어쓰지 않습니다.
+
+**계정 제거**에서 계정을 고르고 새 탭에서 대상 폴더를 확인한 뒤 `yes`를 입력하면 이 컴퓨터의 공식 CLI에서도 로그아웃됩니다. 서비스 계정과 폴더는 삭제하지 않습니다. 위젯에서만 빼려면 **숨기기**를 누르세요.
 
 사용할 서비스의 공식 CLI에 먼저 로그인하세요. 폴더는 Tern 호스트 사용자의 홈 기준입니다. `work`는 추가 계정 이름의 예시입니다. CLI가 관리하는 인증 파일을 다른 계정으로 복사하지 마세요.
 

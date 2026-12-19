@@ -10,7 +10,7 @@ use crate::{Failure, cli};
 #[derive(Serialize)]
 pub(super) struct Profile {
     pub(super) id: String,
-    label: String,
+    pub(super) label: String,
     active: bool,
     #[serde(skip)]
     pub(super) path: PathBuf,

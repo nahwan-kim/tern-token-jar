@@ -9,6 +9,7 @@ export type State = {
     title: string, provider: string, enabled: boolean,
     accounts: { Account }, index: number, page: number, expanded: boolean?,
     busy: boolean, refreshAfter: number, issue: string?, statusLine: boolean?, managing: boolean?,
+    removing: boolean?, pending: string?, notice: string?,
 }
 
 local messages: { [string]: string } = {
@@ -247,14 +248,24 @@ local function controls(state: State, rows: { WidgetCardRow })
     local count = #state.accounts
     local first = math.floor((state.index - 1) / pageSize) * pageSize + 1
     local last = math.min(first + pageSize - 1, count)
-    if count > 1 then
+    if state.removing then
+        table.insert(rows, { text = "로그아웃할 계정을 선택하세요.", tone = "warn" })
+        table.insert(rows, { text = "새 탭에서 확인하기 전에는 변경되지 않습니다.", tone = "muted" })
+    elseif count > 1 then
         table.insert(rows, { text = "하단 바에는 목록 순서대로 왼쪽부터 표시됩니다.", tone = "muted" })
     end
     for i = first, last do
         if i > first then
-            table.insert(rows, { text = string.rep("─", 32), tone = "muted" })
+            table.insert(rows, { text = string.rep("─", 21), tone = "muted" })
         end
         local item = state.accounts[i]
+        if state.removing then
+            table.insert(rows, { id = "remove:" .. item.id, label = item.label,
+                text = if item.status == "profile_permissions" then "폴더 권한 확인" elseif state.busy then "조회 중" else "",
+                actions = if state.busy or item.status == "profile_permissions" then nil else
+                    { { id = "remove", label = "제거 확인 →" } } })
+            continue
+        end
         local actions: { WidgetCardButton } = {}
         if not state.busy then
             table.insert(actions, { id = "toggle", label = if item.status == "hidden" then "다시 표시" else "숨기기" })
@@ -286,11 +297,18 @@ local function render(state: State): WidgetView
     local view = summary(state)
     local rows: { WidgetCardRow } = {}
     view.card = rows
+    if state.pending then
+        table.insert(rows, { label = state.title, text = state.pending, tone = "accent" })
+        table.insert(rows, { text = "새 탭에서 마치면 목록을 갱신합니다.", tone = "muted" })
+        return view
+    elseif state.notice then
+        table.insert(rows, { text = state.notice, tone = "warn" })
+    end
     if state.issue then table.insert(rows, { text = message(state, state.issue), tone = "warn" }) end
     local account = state.accounts[state.index]
     if not account and not state.issue then
         table.insert(rows, { text = if state.busy then "계정 확인 중" else "다음 조회 대기 중" })
-    elseif state.issue == "awaiting_statusline" then
+    elseif state.issue == "awaiting_statusline" and not state.managing then
         table.insert(rows, { text = "statusLine 명령을 설정하세요." })
         table.insert(rows, { text = if tern.runtime.os == "windows" then "collector.exe claude-statusline" else "collector claude-statusline" })
         table.insert(rows, { text = "첫 응답 후 한도가 표시됩니다.", tone = "muted" })
@@ -305,8 +323,21 @@ local function render(state: State): WidgetView
         table.insert(rows, { id = "status", label = if state.busy then "조회 중" else nil, text = "", actions = actions })
         return view
     end
-    table.insert(rows, { id = "status", label = "계정 설정", text = "",
+    if state.removing then
+        table.insert(rows, { id = "status", label = state.title, text = "계정 제거",
+            actions = { { id = "cancel", label = "취소" } } })
+        controls(state, rows)
+        return view
+    end
+    table.insert(rows, { id = "status", label = "계정 설정", text = if state.busy then "조회 중" else "",
         actions = { { id = "done", label = "✓ 완료" } } })
+    if not state.busy then
+        local actions: { WidgetCardButton } = { { id = "add", label = "+ 계정 추가" } }
+        if account and not state.statusLine then
+            table.insert(actions, { id = "removeList", label = "계정 제거" })
+        end
+        table.insert(rows, { id = "manage", text = state.title, tone = "accent", actions = actions })
+    end
     if state.provider ~= "codex" and not state.busy then
         table.insert(rows, { id = "service", text = if state.statusLine then "상태줄 · 30초마다 확인" else "자동 조회",
             actions = { { id = "disable", label = if state.statusLine then "표시 끄기" else "조회 끄기" } } })

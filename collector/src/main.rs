@@ -1,5 +1,7 @@
 //! One host refresh. Only normalized quota data goes to stdout.
 
+/// Interactive account login and logout on a terminal.
+pub mod account;
 /// Discovery of existing Antigravity sign-ins.
 pub mod agy_profiles;
 /// Zero-turn Antigravity quota decoding.
@@ -161,6 +163,14 @@ fn main() -> io::Result<()> {
     // The original no-argument invocation remains Codex. Never accept a path from a window.
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
+    if command.as_deref().and_then(std::ffi::OsStr::to_str) == Some("account") {
+        let rest: Vec<_> = args.collect();
+        let code = account::run(&rest);
+        if code == 0 {
+            return Ok(());
+        }
+        std::process::exit(code);
+    }
     if args.next().is_some() {
         return Err(io::ErrorKind::InvalidInput.into());
     }

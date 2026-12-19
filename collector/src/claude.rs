@@ -263,6 +263,18 @@ struct LiveProfile {
     alternatives: Vec<profiles::Profile>,
 }
 
+// Account management needs every live folder by exact id, including blocked profiles
+// and duplicate-identity siblings. It never uses the status-line snapshot fallback.
+pub(super) fn discover_all(home: &Path) -> io::Result<Vec<profiles::Profile>> {
+    let hidden = HashSet::new();
+    let mut all = Vec::new();
+    for group in live_profiles(home, &hidden)? {
+        all.push(group.profile);
+        all.extend(group.alternatives);
+    }
+    Ok(all)
+}
+
 fn live_profiles(home: &Path, hidden: &HashSet<String>) -> io::Result<Vec<LiveProfile>> {
     let default = home.join(".claude");
     let home_key = home.canonicalize()?;
