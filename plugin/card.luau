@@ -67,6 +67,7 @@ end
 
 local function period(w: Window): string
     local m = w.minutes
+    if w.slot == "extra_usage" then return "추가 사용량" end
     if not m and w.slot == "plan" then return "요금제" end
     if not m then return if w.slot == "primary" then "기본" elseif w.slot == "secondary" then "추가" else "기타" end
     if m == 10080 then return "주간" end
@@ -87,6 +88,16 @@ local function representative(account: Account): Window?
         if card.key(w) == account.preferred then return w end
     end
     return data.windows[1]
+end
+
+function card.canChange(account: Account): boolean
+    local data = account.snapshot
+    if account.status ~= "ok" or not data or #data.windows < 2 then return false end
+    local selected = representative(account)
+    for _, w in data.windows do
+        if w ~= selected and remaining(w) ~= nil then return true end
+    end
+    return false
 end
 
 local function summary(state: State): WidgetView
@@ -114,14 +125,15 @@ end
 
 local function limitName(state: State, w: Window): string
     local group = w.group:gsub("^Group (%x%x%x%x%x%x).*$", "그룹 %1")
-    return if group == state.title then period(w) else group .. " · " .. period(w)
+    return if group == state.title then period(w) else group .. " " .. period(w)
 end
 
-local function gauge(n: number): string
-    local segments = 10
+local function gauge(w: Window, segments: number): string
+    local n = remaining(w)
+    if not n then return percent(n) end
     local filled = math.round(n * segments / 100)
     if n > 0 and n < 100 then filled = math.clamp(filled, 1, segments - 1) end
-    return string.rep("▰", filled) .. string.rep("▱", segments - filled)
+    return string.rep("█", filled) .. string.rep("░", segments - filled) .. "  " .. percent(n)
 end
 
 local function creditRows(data: Snapshot): { WidgetCardRow }
@@ -181,6 +193,10 @@ local function overview(state: State, rows: { WidgetCardRow })
             table.insert(page, heading)
             continue
         end
+        local selected = representative(item)
+        if current and selected and #data.windows > 1 then
+            heading.text = "하단 바 · " .. limitName(state, selected)
+        end
         local hasCredits = state.provider == "codex" or (state.provider == "claude" and data.reset_credits ~= nil)
         local credits: { WidgetCardRow } = if hasCredits and current then creditRows(data) else {}
         local step = math.floor((27 - #credits) / 2)
@@ -191,8 +207,7 @@ local function overview(state: State, rows: { WidgetCardRow })
             table.insert(page, heading)
             for i = first, last do
                 local w = data.windows[i]
-                local n = remaining(w)
-                local text = if n then gauge(n) .. "  " .. percent(n) .. " 남음" else percent(n)
+                local text = gauge(w, 10) .. (if remaining(w) then " 남음" else "")
                 table.insert(page, { label = limitName(state, w), text = if current then text else "이전 " .. text,
                     tone = if current then "accent" else "warn" })
                 table.insert(page, { label = "초기화", text = if w.resets_at then stamp(w.resets_at) else "시각 미제공", tone = "muted" })
@@ -219,21 +234,20 @@ local function limits(state: State, account: Account, expanded: boolean, rows: {
     if not data or not selected then return end
     local count = #data.windows
     local current = account.status == "ok"
-    local canChange = current and count > 1
+    local canChange = card.canChange(account)
     table.insert(rows, { id = "limits:" .. account.id, label = if current then "하단 바" else "이전 결과",
-        text = limitName(state, selected) .. " · " .. percent(remaining(selected)),
-        actions = if canChange then { { id = "limits", label = if expanded then "접기 ↑" else "한도 변경" } } else nil })
+        text = limitName(state, selected) .. "  " .. gauge(selected, 6),
+        actions = if canChange then { { id = "limits", label = if expanded then "접기 ↑" else "변경" } } else nil })
     if not expanded or not canChange then return end
     local page, perPage = state.page, card.perPage
     local first = (page - 1) * perPage + 1
     for index = first, math.min(count, first + perPage - 1) do
         local w = data.windows[index]
-        local n = remaining(w)
         table.insert(rows, {
             id = account.id .. ":" .. card.key(w), label = limitName(state, w),
-            text = percent(n) .. (if n then " 남음" else "") .. (if selected == w then " · 표시 중" else ""),
+            text = gauge(w, 6) .. (if selected == w then " · 표시 중" else ""),
             tone = if selected == w then "accent" else nil,
-            actions = if selected ~= w then { { id = "select", label = "바에 표시" } } else nil,
+            actions = if selected ~= w and remaining(w) ~= nil then { { id = "select", label = "바에 표시" } } else nil,
         })
     end
     if count > perPage then
@@ -337,7 +351,7 @@ local function render(state: State): WidgetView
         controls(state, rows)
         return view
     end
-    table.insert(rows, { id = "status", label = "계정 설정", text = if state.busy then "조회 중" else "",
+    table.insert(rows, { id = "status", label = "계정·하단 바 설정", text = if state.busy then "조회 중" else "",
         actions = { { id = "done", label = "✓ 완료" } } })
     if not state.busy then
         local actions: { WidgetCardButton } = { { id = "add", label = "+ 계정 추가" } }

@@ -370,7 +370,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         local id, data = account.id, account.snapshot
         -- A refresh can invalidate a button between rendering and delivery.
         if ev.act == "limits" then
-            if account.status ~= "ok" or not data or #data.windows < 2 then return end
+            if not card.canChange(account) then return end
             state.expanded = not (state.expanded and state.index == index)
             state.index, state.page = index, 1
         elseif ev.act == "list" then
@@ -406,11 +406,17 @@ local function register(provider: string, title: string, icon: string, settingsK
             state.page = state.page % math.ceil(#data.windows / card.perPage) + 1
         elseif ev.act == "select" and state.expanded and data and account.status == "ok" and #data.windows > 1 then
             for _, w in data.windows do
-                if id .. ":" .. card.key(w) == ev.row then
-                    prefs.preferred[id] = card.key(w)
-                    tern.kv.set(settingsKey, prefs)
-                    account.preferred = prefs.preferred[id]
-                    state.expanded = false
+                if id .. ":" .. card.key(w) == ev.row and (w.used_percent ~= nil or w.remaining_percent ~= nil) then
+                    local updated = table.clone(prefs)
+                    updated.preferred = table.clone(prefs.preferred)
+                    updated.preferred[id] = card.key(w)
+                    if pcall(tern.kv.set, settingsKey, updated) then
+                        prefs = updated
+                        account.preferred = updated.preferred[id]
+                        state.expanded, state.notice = false, nil
+                    else
+                        state.notice = "하단 바 설정을 저장하지 못했습니다. 다시 선택하세요."
+                    end
                     break
                 end
             end

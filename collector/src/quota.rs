@@ -60,10 +60,19 @@ fn label(id: &str) -> String {
     }
 }
 
-fn append(windows: &mut Vec<Window>, id: &str, bucket: &Value) -> Result<(), Failure> {
+fn append(
+    windows: &mut Vec<Window>,
+    id: &str,
+    bucket: &Value,
+    fallback: Option<&Value>,
+) -> Result<(), Failure> {
     let fields = bucket.as_object().ok_or(Failure::InvalidResponse)?;
     for slot in ["primary", "secondary"] {
-        let Some(value) = fields.get(slot).filter(|v| !v.is_null()) else {
+        let Some(value) = fields
+            .get(slot)
+            .filter(|v| !v.is_null())
+            .or_else(|| fallback?.get(slot).filter(|v| !v.is_null()))
+        else {
             continue;
         };
         let raw = RawWindow::deserialize(value)?;
@@ -94,19 +103,32 @@ pub(super) fn decode(result: &Value) -> Result<Vec<Window>, Failure> {
         Some(Value::Object(groups)) => Some(groups),
         Some(_) => return Err(Failure::InvalidResponse),
     };
-    if let Some(groups) = keyed.filter(|groups| !groups.is_empty()) {
+    // Prefer the keyed values, filling any omitted slots from the default bucket.
+    let mut default = match result.get("rateLimits") {
+        None | Some(Value::Null) => None,
+        Some(bucket @ Value::Object(_)) => Some(bucket),
+        Some(_) => return Err(Failure::InvalidResponse),
+    };
+    let default_id = match default.and_then(|v| v.get("limitId")) {
+        None | Some(Value::Null) => "codex",
+        Some(Value::String(id)) if !id.trim().is_empty() => id.as_str(),
+        Some(_) => return Err(Failure::InvalidResponse),
+    };
+    if let Some(groups) = keyed {
         for (id, bucket) in groups {
-            if id.is_empty() {
+            if id.trim().is_empty() {
                 return Err(Failure::InvalidResponse);
             }
-            append(&mut windows, id, bucket)?;
+            let fallback = if id == default_id {
+                default.take()
+            } else {
+                None
+            };
+            append(&mut windows, id, bucket, fallback)?;
         }
-    } else if let Some(bucket) = result.get("rateLimits").filter(|v| !v.is_null()) {
-        let id = bucket
-            .get("limitId")
-            .and_then(Value::as_str)
-            .unwrap_or("codex");
-        append(&mut windows, id, bucket)?;
+    }
+    if let Some(bucket) = default {
+        append(&mut windows, default_id, bucket, None)?;
     } else if keyed.is_none() {
         return Err(Failure::InvalidResponse);
     }

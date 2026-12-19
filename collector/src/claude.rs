@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{Failure, cli, emit, emit_reply, emit_result, now, profiles, quota};
 
@@ -348,26 +349,28 @@ fn live_profiles(home: &Path, hidden: &HashSet<String>) -> io::Result<Vec<LivePr
 #[derive(Deserialize)]
 struct PlanWindow {
     utilization: Option<f64>,
+    percent: Option<f64>,
     utilization_precise: Option<f64>,
+    percent_precise: Option<f64>,
     resets_at: Option<String>,
 }
 
-fn plan_window(raw: Option<PlanWindow>) -> Result<Option<Usage>, Failure> {
-    let Some(raw) = raw else {
+fn plan_window(value: &Value) -> Result<Option<Usage>, Failure> {
+    let raw = PlanWindow::deserialize(value)?;
+    let precise = raw.utilization_precise.or(raw.percent_precise);
+    let Some(used) = raw.utilization.or(raw.percent).or(precise) else {
         return Ok(None);
     };
-    let Some(used) = raw.utilization else {
-        return Ok(None);
+    let used_percentage = if used >= 100.0 {
+        used
+    } else {
+        precise.unwrap_or(used)
     };
-    if !(0.0..=100.0).contains(&used) {
+    if !(0.0..=100.0).contains(&used) || !(0.0..=100.0).contains(&used_percentage) {
         return Err(Failure::InvalidResponse);
     }
     Ok(Some(Usage {
-        used_percentage: if used >= 100.0 {
-            used
-        } else {
-            raw.utilization_precise.unwrap_or(used)
-        },
+        used_percentage,
         resets_at: raw
             .resets_at
             .as_deref()
@@ -376,10 +379,132 @@ fn plan_window(raw: Option<PlanWindow>) -> Result<Option<Usage>, Failure> {
     }))
 }
 
-#[derive(Deserialize)]
-struct Plan {
-    five_hour: Option<PlanWindow>,
-    seven_day: Option<PlanWindow>,
+fn nonempty(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+// Never pass a server-supplied display name or scope key to the widget.
+fn scope_label(scope: &str) -> String {
+    match scope.to_ascii_lowercase().as_str() {
+        "fable" => "Fable".into(),
+        "opus" => "Opus".into(),
+        "sonnet" => "Sonnet".into(),
+        "haiku" => "Haiku".into(),
+        "cowork" => "Cowork".into(),
+        "oauth_apps" => "OAuth Apps".into(),
+        other => {
+            let hash = format!("{:x}", Sha256::digest(other));
+            format!("Group {hash:.12}")
+        }
+    }
+}
+
+fn plan_windows(plan: &Value, at: u64) -> Result<Vec<Value>, Failure> {
+    let fields = plan.as_object().ok_or(Failure::InvalidResponse)?;
+    let mut windows = Vec::new();
+    let mut seen = HashSet::new();
+    let mut invalid = false;
+    let mut add = |group: &str, slot: &str, minutes: Option<u32>, value: &Value| {
+        if value.is_null() {
+            return;
+        }
+        let key = (group.to_owned(), slot.to_owned());
+        if seen.contains(&key) {
+            return;
+        }
+        // A malformed optional meter must not discard unrelated valid quotas.
+        let usage = match plan_window(value) {
+            Ok(Some(usage)) => usage,
+            Ok(None) => return,
+            Err(_) => {
+                invalid = true;
+                return;
+            }
+        };
+        if usage.resets_at.is_none_or(|t| t > at) {
+            seen.insert(key);
+            let rank = match (group, slot) {
+                ("Claude", "five_hour") => 0,
+                ("Claude", "seven_day") => 1,
+                _ => 2,
+            };
+            windows.push((
+                rank,
+                json!({
+                    "group": group, "slot": slot, "minutes": minutes,
+                    "used_percent": usage.used_percentage, "resets_at": usage.resets_at,
+                }),
+            ));
+        }
+    };
+
+    // Keep the original preference keys. get_usage can report the same window
+    // in both formats, including an unused scoped limit with is_active=false.
+    for (slot, minutes) in [("five_hour", 300), ("seven_day", 10080)] {
+        if let Some(value) = fields.get(slot) {
+            add("Claude", slot, Some(minutes), value);
+        }
+    }
+    let entries = |key: &str| {
+        fields
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    for entry in entries("limits") {
+        let (slot, minutes) = match entry.get("group").and_then(Value::as_str) {
+            Some("weekly") => ("seven_day", 10080),
+            Some("session" | "five_hour") => ("five_hour", 300),
+            _ => match entry.get("kind").and_then(Value::as_str) {
+                Some("weekly_all" | "weekly_scoped") => ("seven_day", 10080),
+                Some("five_hour" | "session") => ("five_hour", 300),
+                _ => continue,
+            },
+        };
+        let scope = ["/scope_key", "/scope/model/display_name", "/scope/model/id"]
+            .into_iter()
+            .find_map(|path| nonempty(entry.pointer(path)?.as_str()?));
+        if scope.is_none() && entry.get("kind").and_then(Value::as_str) == Some("weekly_scoped") {
+            continue;
+        }
+        let group = scope.map_or_else(|| "Claude".to_owned(), scope_label);
+        add(&group, slot, Some(minutes), entry);
+    }
+    for entry in entries("model_scoped") {
+        if let Some(model) = entry
+            .get("display_name")
+            .and_then(Value::as_str)
+            .and_then(nonempty)
+        {
+            add(&scope_label(model), "seven_day", Some(10080), entry);
+        }
+    }
+    for (key, value) in fields {
+        if let Some(scope) = key
+            .strip_prefix("seven_day_")
+            .and_then(nonempty)
+            .filter(|_| value.is_object())
+        {
+            add(&scope_label(scope), "seven_day", Some(10080), value);
+        }
+    }
+    if let Some(extra) = fields
+        .get("extra_usage")
+        .filter(|v| v.get("is_enabled") == Some(&Value::Bool(true)))
+    {
+        add("Claude", "extra_usage", None, extra);
+    }
+    if windows.is_empty() {
+        return Err(if invalid {
+            Failure::InvalidResponse
+        } else {
+            Failure::Unavailable
+        });
+    }
+    windows.sort_by_key(|(rank, _)| *rank);
+    Ok(windows.into_iter().map(|(_, window)| window).collect())
 }
 
 // A missing or gated offer does not establish a zero balance. Keep this optional
@@ -458,15 +583,7 @@ fn decode(bytes: &[u8]) -> Result<Value, Failure> {
             .ok_or(Failure::Failed)?;
         let at = now()?;
         let credits = reset_credits(plan, at);
-        let plan = Plan::deserialize(plan)?;
-        let limits = Limits {
-            five_hour: plan_window(plan.five_hour)?,
-            seven_day: plan_window(plan.seven_day)?,
-        };
-        if !limits.valid() {
-            return Err(Failure::InvalidResponse);
-        }
-        let windows = windows(&limits, at)?;
+        let windows = plan_windows(plan, at)?;
         return Ok(
             json!({"status":"ok", "collected_at":at, "windows":windows, "reset_credits":credits}),
         );

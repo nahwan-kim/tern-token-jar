@@ -105,5 +105,5 @@ jobs:
           [[ ${#archives[@]} == 6 ]] || { echo 'Expected six release archives' >&2; exit 1; }
           gh release create "$GITHUB_REF_NAME" --verify-tag "${flags[@]}" \
             --title "Token Jar for Tern $GITHUB_REF_NAME" \
-            --notes "Tern 위젯에서 Codex·Claude·Antigravity·Grok의 계정별 잔여율을 확인하는 ${channel}입니다. 계정 추가 탭이 목록 맨 위에 열립니다. 설정 → 이름 변경에서 기존 계정의 표시 이름도 바꿀 수 있습니다. 계정 제거를 확인하면 이 컴퓨터의 CLI에서도 로그아웃됩니다. 로그인 상태를 유지하려면 숨기기를 사용하세요. 직접 설치할 때는 운영체제와 CPU에 맞는 압축 파일 한 개와 SHA256SUMS를 받으세요. [설치 및 계정 설정](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)" \
+            --notes "Tern 위젯에서 Codex·Claude·Antigravity·Grok의 계정별 잔여율을 확인하는 ${channel}입니다. 팝업에는 Claude의 Fable 주간 한도 등 서비스가 제공하는 한도를 각각 막대와 숫자로 표시합니다. 한도가 여러 개면 설정 → 하단 바 → 변경에서 계정별로 표시할 한도를 고르세요. 직접 설치할 때는 운영체제와 CPU에 맞는 압축 파일 한 개와 SHA256SUMS를 받으세요. [설치 및 계정 설정](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)" \
             "${archives[@]}" SHA256SUMS
