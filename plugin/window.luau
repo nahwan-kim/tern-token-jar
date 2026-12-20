@@ -28,7 +28,30 @@ local function prompt(cx: WindowCx, key: string, request: any, value: string)
     end)
 end
 
+local function settings(cx: WindowCx)
+    local host = cx.hosts:current()
+    for _, pane in cx.session:panes() do
+        if pane.block == "token-jar.settings" and pane.tab and table.find(host.panes, pane.pane) then
+            cx.layout:focus(pane.pane)
+            return
+        end
+    end
+    local args: { string } = { host.kind }
+    if not cx:new_block("token-jar.settings", args, "tab") then
+        cx:toast("warning", "현재 호스트에서 Token Jar 설정을 열 수 없습니다. 플러그인 버전을 확인하세요.")
+    end
+end
+
+tern.command({ id = "settings", title = "Token Jar 설정", run = settings })
+
 tern.route.link(function(link: LinkRequest, cx: WindowCx): RouteDecision?
+    if link.url == "tern-token-jar:settings" then
+        settings(cx)
+        return { handled = true }
+    elseif link.url == "tern-token-jar:widgets" then
+        cx:command("edit_widgets")
+        return { handled = true }
+    end
     local rename = link.url:match("^tern%-token%-jar:rename/(%a+)$")
     if rename then
         local key = "rename:" .. rename

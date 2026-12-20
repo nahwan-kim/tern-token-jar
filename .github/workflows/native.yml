@@ -105,5 +105,5 @@ jobs:
           [[ ${#archives[@]} == 6 ]] || { echo 'Expected six release archives' >&2; exit 1; }
           gh release create "$GITHUB_REF_NAME" --verify-tag "${flags[@]}" \
             --title "Token Jar for Tern $GITHUB_REF_NAME" \
-            --notes "Tern 위젯에서 Codex·Claude·Antigravity·Grok의 계정별 잔여율을 확인하는 ${channel}입니다. 팝업에는 Claude의 Fable 주간 한도 등 서비스가 제공하는 한도를 각각 막대와 숫자로 표시합니다. 한도가 여러 개면 설정 → 하단 바 → 변경에서 계정별로 표시할 한도를 고르세요. 직접 설치할 때는 운영체제와 CPU에 맞는 압축 파일 한 개와 SHA256SUMS를 받으세요. [설치 및 계정 설정](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)" \
+            --notes "Token Jar for Tern의 ${channel}입니다. Token Jar 설정에서 서비스를 검색하고 원하는 위젯만 켤 수 있습니다. CLI·기기 위젯 15개와 공식 API 위젯 98개를 지원합니다. API 위젯은 기본으로 꺼져 있으며 서비스별 키가 필요합니다. 직접 설치할 때는 운영체제와 CPU에 맞는 압축 파일 한 개와 SHA256SUMS를 받으세요. [설치 및 계정 설정](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)" \
             "${archives[@]}" SHA256SUMS

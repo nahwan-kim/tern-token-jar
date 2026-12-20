@@ -184,6 +184,7 @@ pub(super) async fn collect(profile: &Profile, logins: &mut Logins) -> Result<Va
     let program = executable()?;
     let cwd = tempfile::tempdir()?;
     let mut command = Command::new(program);
+    crate::reports::strip_api_env(&mut command);
     for key in [
         "OPENAI_API_KEY",
         "OPENAI_ACCESS_TOKEN",

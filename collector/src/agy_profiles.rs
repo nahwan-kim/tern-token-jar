@@ -14,6 +14,7 @@ async fn keychain_login() -> Result<bool, Failure> {
     use tokio::{process::Command, time::timeout};
     // No -w or -g: check existence only. Never capture attributes or credentials.
     let mut command = Command::new("/usr/bin/security");
+    crate::reports::strip_api_env(&mut command);
     command
         .args(["find-generic-password", "-s", "gemini", "-a", "antigravity"])
         .stdin(Stdio::null())

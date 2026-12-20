@@ -27,7 +27,7 @@ source_bin=$release/$name
 package=token-jar/$platform
 stage=$work/stage/$package
 mkdir -p "$stage/plugin" "$work/verify"
-for file in plugin.toml plugin/{host,window,card,collector,platform}.luau; do
+for file in plugin.toml plugin/{host,window,providers,api,settings,accounts,card,quota,metrics,collector,platform}.luau; do
   [[ -f $file && ! -L $file ]]
   cp "$file" "$stage/$file"
 done

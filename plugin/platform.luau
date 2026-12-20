@@ -32,7 +32,7 @@ local function matches(bytes: string, osName: string, arch: string): boolean
     return false
 end
 
-local function verify(done: (string?) -> ())
+local function verify(done: (string?) -> (), env: { [string]: string }?)
     local host = tern.runtime.os
     local function check(cpu: string): string?
         local arch = if cpu == "arm64" then "aarch64" elseif cpu == "amd64" then "x86_64" else cpu
@@ -55,7 +55,7 @@ local function verify(done: (string?) -> ())
         resolve(string.lower(machine or ""))
     elseif host == "macos" or host == "linux" then
         local uname = if host == "macos" then "/usr/bin/uname" else "/bin/uname"
-        tern.process.run({ uname, "-m" }, { timeout_ms = 3000 }, function(result)
+        tern.process.run({ uname, "-m" }, { timeout_ms = 3000, env = env }, function(result)
             if result.status ~= 0 or result.timed_out then return done(nil) end
             resolve(result.stdout:match("^([%w_]+)%s*$") or "")
         end)

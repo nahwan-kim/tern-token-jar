@@ -1,29 +1,40 @@
 --!strict
--- Only the daemon writes account settings. Windows return names, not login data.
+-- Each host owns one set of preferences and one refresh schedule per service.
 local card = require("./card")
+local quota = require("./quota")
 local collect = require("./collector")
-local verify = require("./platform")
-type Account = card.Account
+local accounts = require("./accounts")
+local settings = require("./settings")
+local providers = require("./providers")
+type Account = quota.Account
 type Profile = { id: string, label: string, active: boolean }
-type Settings = { order: { string }, hidden: { [string]: boolean? }, preferred: { [string]: string },
-    signedOut: { [string]: number? }?, labels: { [string]: string? }? }
 
--- A local alias distinguishes sources without publishing a machine name.
-local function register(provider: string, title: string, icon: string, settingsKey: string, enabledKey: string?)
+local api = require("./api")
+local services: { settings.Service } = {}
+local function publish()
+    tern.chrome.refresh()
+    settings.refresh()
+end
+
+local function register(spec: providers.Provider)
+    local provider, title, settingsKey = spec.id, spec.title, spec.key
+    local enabled = tern.kv.get(spec.enabledKey)
     local remaining = provider == "antigravity" or provider == "grok"
     local claude = provider == "claude"
     local rawLabel = if claude then tern.kv.get("claudeDefaultLabel") else nil
     local defaultLabel = if type(rawLabel) == "string" and rawLabel:match("%S") and #rawLabel <= 200 then rawLabel else nil
-    local prefs: Settings = tern.kv.get(settingsKey) or { order = {}, hidden = {}, preferred = {} }
+    local prefs: accounts.Settings = tern.kv.get(settingsKey) or { order = {}, hidden = {}, preferred = {} }
     local labels: { [string]: string? } = prefs.labels or {}
     local original: { [string]: string } = {}
     -- Some CLIs keep a discoverable config folder after logout. A fresh login restores it.
     local signedOut: { [string]: number? } = prefs.signedOut or {}
-    local state: card.State = { title = title, provider = provider,
-        enabled = not enabledKey or tern.kv.get(enabledKey) == true,
+    local state: quota.State = { title = title, provider = provider, spec = spec,
+        single = not spec.managed,
+        enabled = enabled == true or (enabled == nil and spec.defaultOn == true),
         accounts = {}, index = 1, page = 1, busy = false, refreshAfter = 0 }
     local byId: { [string]: Account } = {}
     local schedule: TimerHandle? = nil
+    local apiDelay = if provider == "devinlocal" then 3600000 else 300000
     local retry = 60
     local rejectedUntil: { [string]: number? } = {}
 
@@ -65,7 +76,8 @@ local function register(provider: string, title: string, icon: string, settingsK
         end
         for _, id in prefs.order do append(id) end
         for _, profile in profiles do append(profile.id) end
-        byId = fresh
+        table.clear(byId)
+        for id, account in fresh do byId[id] = account end
         state.accounts = ordered
         if #ordered == 0 and not state.pending then state.renaming = false end
         if #ordered == 0 or state.statusLine then state.removing = false end
@@ -77,7 +89,7 @@ local function register(provider: string, title: string, icon: string, settingsK
         if reply.profiles then
             local statusLine = claude and reply.live ~= true
             if state.statusLine ~= nil and state.statusLine ~= statusLine then
-                byId = {}
+                table.clear(byId)
             end
             state.statusLine = statusLine
             discover(reply.profiles, reply.status ~= "missing_cli")
@@ -98,20 +110,32 @@ local function register(provider: string, title: string, icon: string, settingsK
             local old = account.snapshot
             if reply.status == "ok" or reply.status == "stale" then
                 account.snapshot = reply
-            elseif state.statusLine or reply.status == "login_required" or reply.status == "unsupported_account"
+            elseif (spec.api and not api.transient(reply.status)) or state.statusLine or reply.status == "login_required" or reply.status == "unsupported_account"
                 or reply.status == "unavailable" or reply.status == "duplicate" or reply.status == "profile_permissions"
                 or (old and reply.owner and old.owner ~= reply.owner) then
                 account.snapshot = nil
             end
             if not state.managing or account == state.accounts[state.index] then state.page = 1 end
         end
-        tern.chrome.refresh()
+        publish()
+    end
+
+    local function stop()
+        if schedule then schedule:cancel(); schedule = nil end
     end
 
     local refresh: () -> ()
     local function finish(issue: string?)
         state.busy = false
         state.issue = issue or state.issue
+        if state.single and state.issue and #state.accounts > 0 then
+            if spec.api and api.transient(state.issue) then
+                state.accounts[1].status = state.issue
+                state.issue = nil
+            else
+                discover({}, false)
+            end
+        end
         if #state.accounts == 0 and not state.issue then state.issue = "login_required" end
         local failed = state.issue ~= nil
         local login = state.issue == "login_required"
@@ -124,309 +148,116 @@ local function register(provider: string, title: string, icon: string, settingsK
         end
         local delay = if state.statusLine then 30 elseif not failed then 300 elseif login then 60 else retry
         retry = if failed and not login then math.min(300, retry * 2) else 60
-        tern.timer(math.max(0, state.refreshAfter - tern.now()), function() tern.chrome.refresh() end)
-        schedule = tern.timer(delay * 1000, refresh)
-        tern.chrome.refresh()
+        local account = state.accounts[1]
+        if spec.api and account and account.status == "rate_limited" then state.refreshAfter = tern.now() + apiDelay end
+        tern.timer(math.max(0, state.refreshAfter - tern.now()), function() publish() end)
+        if spec.api then
+            if not (account and api.blocked(account.status)) then schedule = tern.timer(apiDelay, refresh) end
+        elseif not spec.manual then schedule = tern.timer(delay * 1000, refresh) end
+        publish()
     end
 
     refresh = function()
         if state.busy or not state.enabled then return end
-        if schedule then schedule:cancel(); schedule = nil end
+        stop()
         local waitMs = state.refreshAfter - tern.now()
         if waitMs > 0 then
-            schedule = tern.timer(waitMs, refresh)
-            tern.chrome.refresh()
+            if not spec.manual then schedule = tern.timer(waitMs, refresh) end
+            publish()
             return
         end
         state.busy = true
         if not state.managing then state.page = 1 end
         state.issue = nil
-        state.refreshAfter = tern.now() + (if state.statusLine then 5000 else 30000)
+        state.refreshAfter = tern.now() + (if provider == "devinlocal" then apiDelay elseif spec.api then 60000 elseif state.statusLine then 5000 else 30000)
         for id, untilMs in rejectedUntil do
             if untilMs and tern.now() >= untilMs then rejectedUntil[id] = nil end
         end
         for _, account in state.accounts do
-            if not prefs.hidden[account.id] and not rejectedUntil[account.id] then account.status = "checking" end
+            if not prefs.hidden[account.id] and not rejectedUntil[account.id] then
+                account.status = "checking"
+                if state.single and not spec.api then account.snapshot = nil end
+            end
         end
-        tern.chrome.refresh()
+        publish()
         local hidden: { string } = {}
         for id, disabled in prefs.hidden do
             if disabled then table.insert(hidden, id) end
         end
         for id in rejectedUntil do table.insert(hidden, id) end
-        collect(provider, hidden, receive, finish)
+        collect(spec, hidden, receive, finish)
     end
 
-    local function rename(target: Account, window: string?, cx: EffectCx)
-        local key = "rename:" .. provider
-        local started = tern.now()
-        local token = tostring(started) .. ":" .. target.id
-        local opened = pcall(function()
-            tern.kv.set(key, { token = token, window = window, label = target.label, title = title })
-            cx:open("tern-token-jar:rename/" .. provider, { window = window })
-        end)
-        if not opened then
-            pcall(tern.kv.set, key, nil)
-            state.notice = "이름 변경 창을 열지 못했습니다. 다시 시도하세요."
-            tern.chrome.refresh()
-            return
-        end
-        state.pending, state.notice = "이름 입력 중", nil
-        tern.chrome.refresh()
-        -- Only the host applies the window's answer to account preferences.
-        local function receiveName()
-            local ok, reply = pcall(tern.kv.get, key)
-            if ok and reply and reply.token == token and not reply.done and tern.now() - started < 120000 then
-                tern.timer(250, receiveName)
+    local accountAction = accounts({ state = state, prefs = prefs, settingsKey = settingsKey,
+        original = original, labels = labels, byId = byId, signedOut = signedOut,
+        rejectedUntil = rejectedUntil, refresh = refresh, stop = stop, publish = publish })
+
+    local function dispatch(ev: WidgetActionEvent, cx: EffectCx, view: quota.State)
+        if state.pending then return end
+        if ev.row == "service" and not state.busy then
+            local enable = ev.act == "enable"
+            if (not enable and ev.act ~= "disable") or enable == state.enabled then return end
+            if not pcall(tern.kv.set, spec.enabledKey, enable) then
+                state.notice = "조회 설정을 저장하지 못했습니다. 다시 시도하세요."
+                publish()
                 return
             end
-            state.pending = nil
-            if #state.accounts == 0 then state.renaming = false end
-            if not pcall(tern.kv.set, key, nil) or not ok then
-                state.notice = "이름 변경 결과를 확인하지 못했습니다. 다시 시도하세요."
-            elseif not reply or reply.token ~= token or not reply.done then
-                state.notice = "이름 변경 시간이 지났습니다. 다시 선택하세요."
-            elseif reply.value ~= nil then
-                local id = target.id
-                if byId[id] ~= target then
-                    state.notice = "계정 목록이 변경됐습니다. 다시 선택하세요."
-                else
-                    local updated = table.clone(labels)
-                    updated[id] = if reply.value == "" or reply.value == original[id] then nil else reply.value
-                    local nextPrefs = table.clone(prefs)
-                    nextPrefs.labels = updated
-                    if pcall(tern.kv.set, settingsKey, nextPrefs) then
-                        prefs, labels = nextPrefs, updated
-                        target.label = labels[id] or original[id]
-                        state.renaming = false
-                    else
-                        state.notice = "이름을 저장하지 못했습니다. 다시 시도하세요."
-                    end
-                end
+            state.enabled, state.notice = enable, nil
+            if enable then
+                if spec.manual then publish() else refresh() end
+                return
             end
-            tern.chrome.refresh()
-        end
-        tern.timer(250, receiveName)
-    end
-
-    -- Authentication stays inside a user-facing PTY. Only tab metadata and exit status reach us.
-    local function manage(window: string?, target: Account?, cx: EffectCx)
-        if window == nil then
-            state.notice = "요청한 창을 찾지 못했습니다. 위젯을 다시 여세요."
-            tern.chrome.refresh()
-            return
-        end
-        if schedule then schedule:cancel(); schedule = nil end
-        state.removing, state.expanded, state.notice = false, false, nil
-        state.pending = if target then target.label .. " · 제거 확인 중" else "로그인 대기 중"
-        tern.chrome.refresh()
-        local function complete(problem: string?)
-            state.pending, state.notice = nil, problem
-            if not target then pcall(tern.kv.set, "addTab:" .. provider, nil) end
-            if not problem and target then
-                local id = target.id
-                signedOut[id] = os.time()
-                labels[id] = nil
-                prefs.signedOut = signedOut
-                byId[id], prefs.hidden[id], prefs.preferred[id] = nil, nil, nil
-                local position = table.find(prefs.order, id)
-                if position then table.remove(prefs.order, position) end
-                tern.kv.set(settingsKey, prefs)
-                local index = table.find(state.accounts, target)
-                if index then table.remove(state.accounts, index) end
-                state.index = math.clamp(state.index, 1, math.max(1, #state.accounts))
-            end
-            if not problem then
-                table.clear(rejectedUntil)
-                state.refreshAfter = 0
-            end
-            refresh()
-        end
-        local function launch(binary: string?)
-            if not binary then return complete("수집기 파일과 설치 버전을 확인하세요.") end
-            local args = { "tern", "new", "tab", "--json", "--window", window, "--cwd", tern.plugin.dir,
-                "--", binary, "account", provider, if target then "remove" else "add" }
-            if target then table.insert(args, target.id) end
-            local function opened(result: ProcessResult)
-                local ok, openedTab = pcall(tern.json.decode, result.stdout)
-                if result.timed_out or result.status ~= 0 or not ok or type(openedTab) ~= "table"
-                    or type(openedTab.block) ~= "number" or type(openedTab.tab) ~= "number" then
-                    return complete("새 탭을 열지 못했습니다. tern 실행 경로를 확인하세요.")
-                end
-                local block = string.format("%.0f", openedTab.block)
-                if not target then
-                    -- Placement is optional; it must not interrupt the login completion callback.
-                    local placed = pcall(function()
-                        tern.kv.set("addTab:" .. provider, { window = window, tab = openedTab.tab, pane = openedTab.block, at = os.time() })
-                        cx:open("tern-token-jar:add/" .. provider, { window = window })
-                    end)
-                    if not placed then cx:toast("warning", "계정 추가 탭을 맨 위로 옮기지 못했습니다.") end
-                end
-                local function ended(exit: ProcessResult)
-                    if not exit.timed_out and exit.status == 0 then return complete(nil) end
-                    complete("작업을 마치지 못했습니다. 새 탭과 로그인 상태를 확인하세요.")
-                end
-                local wait = { "tern", "wait", block, "--window", window, "--until", "exit", "--timeout", "600" }
-                if not pcall(tern.process.run, wait, { timeout_ms = 605000 }, ended) then
-                    complete("새 탭에서 마친 뒤 새로고침하세요.")
-                end
-            end
-            if not pcall(tern.process.run, args, { timeout_ms = 10000 }, opened) then
-                complete("tern 명령을 실행할 수 없습니다. 실행 경로를 확인하세요.")
-            end
-        end
-        if not pcall(verify, launch) then complete("수집기 설치를 확인하세요.") end
-    end
-
-    local styles: { WidgetStyle } = { "text", "bar", "ring" }
-    tern.chrome.widget(provider, {
-        name = title,
-        icon = icon,
-        description = "계정별 잔여율을 나란히 표시합니다. 카드에서 한도와 초기화 시각을 확인하세요.",
-        styles = styles,
-        render = function() return card.render(state) end,
-    })
-
-    tern.on("widget_action", function(ev: WidgetActionEvent, cx: EffectCx)
-        if ev.widget ~= provider then return end
-        if state.pending then return end
-        if enabledKey and ev.row == "service" and not state.busy then
-            if ev.act == "enable" and not state.enabled then
-                tern.kv.set(enabledKey, true)
-                state.enabled = true
-                return refresh()
-            elseif ev.act == "disable" and state.enabled then
-                tern.kv.set(enabledKey, nil)
-                if schedule then schedule:cancel(); schedule = nil end
-                state.enabled = false
-                state.managing = false
-                state.removing, state.renaming, state.notice = false, false, nil
-                state.statusLine = nil
-                table.clear(rejectedUntil)
-                state.accounts, byId = {}, {}
-                state.index, state.page = 1, 1
-                state.issue = nil
-                tern.chrome.refresh()
-            end
+            stop()
+            table.clear(byId)
+            table.clear(rejectedUntil)
+            state.accounts, state.index, state.page = {}, 1, 1
+            state.managing, state.removing, state.renaming, state.expanded = false, false, false, false
+            state.statusLine, state.issue = nil, nil
+            publish()
             return
         end
         if not state.enabled then return end
         if ev.row == "status" and (ev.act == "settings" or ev.act == "done") then
             state.removing, state.renaming, state.notice = false, false, nil
             state.managing, state.page, state.expanded = ev.act == "settings", 1, false
-            tern.chrome.refresh()
+            publish()
             return
         end
         if ev.row == "overview" and not state.managing then
             -- Repeated clicks on the same button must select the same page.
             state.page = tonumber(ev.act:match("^%d+$")) or 1
-            tern.chrome.refresh()
+            publish()
             return
         end
-        if ev.act == "refresh" and ev.row == "status" and not state.busy and tern.now() >= state.refreshAfter then
+        if ev.act == "refresh" and ev.row == "status" and quota.canRefresh(state) then
             table.clear(rejectedUntil)
             return refresh()
         end
-        if not state.managing then return end
-        if state.removing or state.renaming then
-            if ev.row == "status" and ev.act == "cancel" then
-                state.removing, state.renaming, state.notice = false, false, nil
-                tern.chrome.refresh()
-                return
-            elseif state.renaming and ev.act == "rename" then
-                local id = ev.row:match("^rename:(.+)$")
-                local target = if id then byId[id] else nil
-                if target and table.find(state.accounts, target) then rename(target, ev.window, cx) end
-                return
-            elseif state.removing and ev.act == "remove" and not state.busy and not state.statusLine then
-                local id = ev.row:match("^remove:(.+)$")
-                local target = if id then byId[id] else nil
-                if target and not signedOut[target.id] and target.status ~= "profile_permissions" then
-                    manage(ev.window, target, cx)
-                end
-                return
-            elseif ev.act ~= "list" then return end
-        elseif ev.row == "manage" and not state.busy then
-            if ev.act == "add" then return manage(ev.window, nil, cx) end
-            if #state.accounts > 0 and (ev.act == "renameList" or (ev.act == "removeList" and not state.statusLine)) then
-                state.renaming, state.removing = ev.act == "renameList", ev.act == "removeList"
-                state.expanded, state.notice = false, nil
-                tern.chrome.refresh()
-            end
+        if state.single and ev.act ~= "limits" and ev.act ~= "select" and ev.act ~= "more" then return end
+        accountAction(ev, cx, view)
+    end
+
+    table.insert(services, { state = state, icon = spec.icon, summary = spec.summary, dispatch = dispatch })
+    local styles: { WidgetStyle } = { "text", "bar", "ring" }
+    if spec.unit or spec.api then styles = { "text" } end
+    tern.chrome.widget(provider, {
+        name = title,
+        icon = spec.icon,
+        description = spec.summary,
+        styles = styles,
+        render = function() return card.render(state) end,
+    })
+
+    tern.on("widget_action", function(ev: WidgetActionEvent, cx: EffectCx)
+        if ev.widget ~= provider then return end
+        if ev.act == "openSettings" then
+            cx:open("tern-token-jar:settings", { window = ev.window })
             return
         end
-        local accounts = state.accounts
-        local index = state.index
-        if ev.act == "toggle" or ev.act == "up" or ev.act == "down" or ev.act == "list" or ev.act == "limits" then
-            local target = ev.row:match(if ev.act == "limits" then "^limits:(.+)$" else "^account:(.+)$")
-            local item = if target then byId[target] else nil
-            if not item then return end
-            local position = table.find(accounts, item)
-            if not position then return end
-            index = position
-        end
-        local account = accounts[index]
-        if not account then return end
-        local id, data = account.id, account.snapshot
-        -- A refresh can invalidate a button between rendering and delivery.
-        if ev.act == "limits" then
-            if not card.canChange(account) then return end
-            state.expanded = not (state.expanded and state.index == index)
-            state.index, state.page = index, 1
-        elseif ev.act == "list" then
-            state.index, state.page, state.expanded = index, 1, false
-        elseif ev.act == "toggle" then
-            if state.busy then return end
-            state.index, state.page, state.expanded = index, 1, false
-            local hide = not prefs.hidden[id]
-            rejectedUntil[id] = nil
-            prefs.hidden[id] = if hide then true else nil
-            tern.kv.set(settingsKey, prefs)
-            account.snapshot = nil
-            account.status = if hide then "hidden" else "checking"
-            local needsRead = not hide
-            for _, other in accounts do
-                if other.status == "duplicate" then
-                    other.status = "checking"
-                    needsRead = true
-                end
-            end
-            if needsRead then return refresh() end
-        elseif ev.act == "up" or ev.act == "down" then
-            local target = index + (if ev.act == "up" then -1 else 1)
-            if not accounts[target] then return end
-            accounts[index], accounts[target] = accounts[target], account
-            state.index, state.page, state.expanded = target, 1, false
-            local order: { string } = {}
-            for _, item in accounts do table.insert(order, item.id) end
-            prefs.order = order
-            tern.kv.set(settingsKey, prefs)
-        elseif ev.row == "pages:" .. id and ev.act == "more" then
-            if not state.expanded or account.status ~= "ok" or not data or #data.windows <= card.perPage then return end
-            state.page = state.page % math.ceil(#data.windows / card.perPage) + 1
-        elseif ev.act == "select" and state.expanded and data and account.status == "ok" and #data.windows > 1 then
-            for _, w in data.windows do
-                if id .. ":" .. card.key(w) == ev.row and (w.used_percent ~= nil or w.remaining_percent ~= nil) then
-                    local updated = table.clone(prefs)
-                    updated.preferred = table.clone(prefs.preferred)
-                    updated.preferred[id] = card.key(w)
-                    if pcall(tern.kv.set, settingsKey, updated) then
-                        prefs = updated
-                        account.preferred = updated.preferred[id]
-                        state.expanded, state.notice = false, nil
-                    else
-                        state.notice = "하단 바 설정을 저장하지 못했습니다. 다시 선택하세요."
-                    end
-                    break
-                end
-            end
-        end
-        tern.chrome.refresh()
+        dispatch(ev, cx, state)
     end)
-    refresh()
+    if not spec.manual then refresh() end
 end
 
-register("codex", "Codex", "provider-openai", "accounts", nil)
-register("antigravity", "Antigravity", "provider-google-antigravity", "agyAccounts", "agyEnabled")
-register("claude", "Claude", "provider-anthropic", "claudeAccounts", "claudeEnabled")
-register("grok", "Grok", "provider-xai", "grokAccounts", "grokEnabled")
+for _, spec in providers do register(spec) end
+settings.define(services)

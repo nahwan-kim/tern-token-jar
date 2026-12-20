@@ -20,6 +20,8 @@ pub mod grok;
 pub mod profiles;
 /// Conversion of rate-limit buckets to widget windows.
 pub mod quota;
+/// Active-account and device-local usage reports.
+pub mod reports;
 
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
@@ -32,8 +34,16 @@ use serde_json::{Value, json};
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Failure {
+    MissingKey,
+    MissingAccount,
+    InvalidConfig,
+    ApiDenied,
+    RateLimited,
+    ServiceBusy,
+    Partial,
     Duplicate,
     MissingCli,
+    MissingData,
     LoginRequired,
     ProfilePermissions,
     UnsupportedAccount,
@@ -93,6 +103,9 @@ enum Source {
 async fn run(provider: &str, hidden: &HashSet<String>) -> io::Result<()> {
     if provider == "claude" {
         return claude::query(hidden).await;
+    }
+    if reports::supports(provider) {
+        return reports::query(provider, hidden).await;
     }
     let missing = || emit(&json!({"provider":provider, "profiles":[], "status":"missing_cli"}));
     let (mut source, discovered) = if provider == "codex" {
@@ -179,6 +192,7 @@ fn main() -> io::Result<()> {
         Some(Some(provider @ ("grok" | "antigravity" | "claude" | "claude-statusline"))) => {
             provider
         }
+        Some(Some(provider)) if reports::supports(provider) => provider,
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
     if name == "claude-statusline" {
