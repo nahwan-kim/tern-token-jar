@@ -250,7 +250,7 @@ function quota.overview(state: State, rows: { WidgetCardRow })
         if current and selected and #data.windows > 1 then
             heading.text = "하단 바 · " .. quota.limitName(state, selected)
         end
-        local hasCredits = state.provider == "codex" or (state.provider == "claude" and data.reset_credits ~= nil)
+        local hasCredits = state.provider == "codex" or state.provider == "claude"
         local credits: { WidgetCardRow } = if hasCredits and current then creditRows(data) else {}
         if data.topup_credits then table.insert(credits, { label = "충전 잔액", text = tostring(data.topup_credits) .. " 크레딧" }) end
         local step = math.floor((27 - #credits) / 2)
