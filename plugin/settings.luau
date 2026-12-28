@@ -114,16 +114,17 @@ local function detail(screen: Screen, service: Service): Node
     end
     for _, item in controls(view) do
         if item.id == "divider" then
-            table.insert(children, ui.rule(""))
+            table.insert(children, ui.node("rule", {}))
             continue
         end
         local parts: { Node } = {}
+        local text = item.text or ""
         if item.label then table.insert(parts, ui.text({ ui.span(item.label, "strong") })) end
         if item.id == "service" then
-            if view.enabled then table.insert(parts, note(item.text)) end
-        elseif item.text ~= "" then
+            if view.enabled then table.insert(parts, note(text)) end
+        elseif text ~= "" then
             local tone = if item.tone == "warn" then "warning" else item.tone
-            table.insert(parts, ui.text({ ui.span(item.text, tone) }))
+            table.insert(parts, ui.text({ ui.span(text, tone) }))
         end
         if item.actions then
             for _, action in item.actions do

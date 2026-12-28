@@ -1,5 +1,6 @@
 --!strict
 -- Keep only variable names in the plugin. Tern passes inherited values directly to Rust.
+local metrics = require("./metrics")
 export type Metric = { label: string, value: number, unit: string, resets_at: number?, ends_at: number? }
 local api = {}
 local catalog: { { string } } = {
@@ -152,8 +153,7 @@ function api.valid(items: any): boolean
 end
 
 function api.text(m: Metric): string
-    local number = if m.value % 1 == 0 then tostring(m.value) else string.format("%.8g", m.value)
-    return number .. (if m.unit == "%" then "" else " ") .. m.unit
+    return metrics.decimal(m.value) .. (if m.unit == "%" then "" else " ") .. m.unit
 end
 
 return api

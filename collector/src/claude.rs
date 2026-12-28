@@ -3,12 +3,14 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Failure, cli, emit, emit_reply, emit_result, now, profiles, quota};
+use crate::{Failure, cli, emit, emit_result, now, profiles, quota};
 
 // Deserialize only the quota fields. In particular, never retain session, workspace or transcript data.
 #[derive(Deserialize)]
@@ -639,37 +641,38 @@ pub(super) async fn query(hidden: &HashSet<String>) -> io::Result<()> {
     }
     let profiles: Vec<_> = groups.iter().map(|group| &group.profile).collect();
     emit(&json!({"provider":"claude", "profiles":profiles, "live":true}))?;
-    for LiveProfile {
-        profile,
-        alternatives,
-    } in groups
-    {
-        if hidden.contains(&profile.id) {
-            continue;
-        }
-        if let Some(error) = profile.blocked {
-            emit_result::<()>(&profile.id, None, Err(error))?;
-            continue;
-        }
-        // Bound the whole account below the widget's 20-second per-result deadline.
-        let result = tokio::time::timeout(std::time::Duration::from_secs(18), async {
-            let mut result = usage(&program, &home, &profile).await;
-            for alternate in alternatives {
-                if result.is_ok() {
-                    break;
+    let tools = Arc::new((program, home));
+    let jobs = groups
+        .into_iter()
+        .filter(|group| !hidden.contains(&group.profile.id))
+        .map(|group| {
+            let tools = Arc::clone(&tools);
+            async move {
+                let (program, home) = &*tools;
+                let LiveProfile {
+                    mut profile,
+                    alternatives,
+                } = group;
+                if let Some(error) = profile.blocked.take() {
+                    return (profile.id, Err(error));
                 }
-                result = usage(&program, &home, &alternate).await;
+                // Bound the whole account below the widget's 20-second per-result deadline.
+                let result = tokio::time::timeout(Duration::from_secs(18), async {
+                    let mut result = usage(program, home, &profile).await;
+                    for alternate in alternatives {
+                        if result.is_ok() {
+                            break;
+                        }
+                        result = usage(program, home, &alternate).await;
+                    }
+                    result
+                })
+                .await
+                .unwrap_or(Err(Failure::TimedOut));
+                (profile.id, result)
             }
-            result
-        })
-        .await
-        .unwrap_or(Err(Failure::TimedOut));
-        match result {
-            Ok(reply) => emit_reply(&profile.id, None, reply)?,
-            Err(error) => emit_result::<()>(&profile.id, None, Err(error))?,
-        }
-    }
-    Ok(())
+        });
+    cli::ordered(jobs, |(id, result)| emit_result(&id, None, result)).await
 }
 
 fn read(hidden: &HashSet<String>) -> io::Result<()> {
@@ -688,11 +691,7 @@ fn read(hidden: &HashSet<String>) -> io::Result<()> {
         if hidden.contains(&id) {
             continue;
         }
-        let reply = match result(&path) {
-            Ok(reply) => reply,
-            Err(error) => serde_json::to_value(error)?,
-        };
-        emit_reply(&id, None, reply)?;
+        emit_result(&id, None, result(&path))?;
     }
     Ok(())
 }

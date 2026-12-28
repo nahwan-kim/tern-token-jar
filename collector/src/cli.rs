@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -135,6 +137,30 @@ async fn drain(
         return Err(Failure::InvalidResponse);
     }
     Ok(())
+}
+
+// Accounts are independent, so one slow CLI must not delay the next. Bound the number of
+// simultaneous CLI processes, and report in the discovered order.
+pub(super) async fn ordered<F>(
+    jobs: impl IntoIterator<Item = F>,
+    mut report: impl FnMut(F::Output) -> io::Result<()>,
+) -> io::Result<()>
+where
+    F: Future<Output: Send + 'static> + Send + 'static,
+{
+    const LIMIT: usize = 4;
+    let mut jobs = jobs.into_iter();
+    let mut running = VecDeque::new();
+    loop {
+        while running.len() < LIMIT {
+            let Some(job) = jobs.next() else { break };
+            running.push_back(tokio::spawn(job));
+        }
+        let Some(next) = running.pop_front() else {
+            return Ok(());
+        };
+        report(next.await?)?;
+    }
 }
 
 pub(super) async fn run(

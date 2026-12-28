@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::env;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -38,12 +37,6 @@ fn fingerprint(account: &Value, info: &Value) -> Option<String> {
         .chain_update(plan)
         .finalize();
     Some(format!("{digest:x}"))
-}
-
-#[derive(Default)]
-pub(super) struct Logins {
-    seen: HashSet<String>,
-    pub(super) current: Option<String>,
 }
 
 pub(super) fn executable() -> Result<PathBuf, Failure> {
@@ -91,7 +84,7 @@ impl Session {
         Err(Failure::Failed)
     }
 
-    async fn read(mut self, logins: &mut Logins) -> Result<Value, Failure> {
+    async fn read(mut self, owner: &mut Option<String>) -> Result<Value, Failure> {
         self.request(&json!({
             "id": 1, "method": "initialize",
             "params": {"clientInfo": {
@@ -109,16 +102,7 @@ impl Session {
         match account.get("account") {
             Some(Value::Null) => return Err(Failure::LoginRequired),
             Some(info) => match info.get("type").and_then(Value::as_str) {
-                Some("chatgpt") => {
-                    logins.current = fingerprint(&account, info);
-                    if logins
-                        .current
-                        .as_ref()
-                        .is_some_and(|id| logins.seen.contains(id))
-                    {
-                        return Err(Failure::Duplicate);
-                    }
-                }
+                Some("chatgpt") => *owner = fingerprint(&account, info),
                 Some(_) => return Err(Failure::UnsupportedAccount),
                 None => return Err(Failure::InvalidResponse),
             },
@@ -179,8 +163,11 @@ fn reset_summary(limits: &Value, at: u64) -> Option<Value> {
     Some(json!({"left":count,"expires_at":expiry}))
 }
 
-pub(super) async fn collect(profile: &Profile, logins: &mut Logins) -> Result<Value, Failure> {
-    logins.current = None;
+// The owner is known even when a later step fails, so the caller can drop another login's result.
+pub(super) async fn collect(
+    profile: &Profile,
+    owner: &mut Option<String>,
+) -> Result<Value, Failure> {
     let program = executable()?;
     let cwd = tempfile::tempdir()?;
     let mut command = Command::new(program);
@@ -212,7 +199,7 @@ pub(super) async fn collect(profile: &Profile, logins: &mut Logins) -> Result<Va
         stdin: child.stdin.take().ok_or(Failure::Failed)?,
         lines: BufReader::new(child.stdout.take().ok_or(Failure::Failed)?.take(1_048_576)).lines(),
     };
-    let result = timeout(Duration::from_secs(10), session.read(logins)).await;
+    let result = timeout(Duration::from_secs(10), session.read(owner)).await;
     // Closing stdin requests a normal shutdown. Reap unresponsive servers too.
     if let Ok(status) = timeout(Duration::from_millis(500), child.wait()).await {
         if !status?.success() && matches!(result, Ok(Ok(_))) {
@@ -221,9 +208,5 @@ pub(super) async fn collect(profile: &Profile, logins: &mut Logins) -> Result<Va
     } else {
         child.kill().await?;
     }
-    let reply = result.map_err(|_| Failure::TimedOut)??;
-    if let Some(id) = &logins.current {
-        logins.seen.insert(id.clone());
-    }
-    Ok(reply)
+    result.map_err(|_| Failure::TimedOut)?
 }

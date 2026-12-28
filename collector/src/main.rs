@@ -26,6 +26,7 @@ pub mod reports;
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -72,19 +73,12 @@ fn emit(value: &Value) -> io::Result<()> {
     out.flush()
 }
 
-fn emit_result<T: Serialize>(
-    id: &str,
-    owner: Option<&str>,
-    result: Result<Vec<T>, Failure>,
-) -> io::Result<()> {
-    let reply = match result {
-        Ok(windows) => {
-            let collected_at = now()?;
-            json!({"status": "ok", "collected_at": collected_at, "windows": windows})
-        }
-        Err(failure) => serde_json::to_value(failure)?,
-    };
-    emit_reply(id, owner, reply)
+fn balance(windows: &[quota::BalanceWindow]) -> Result<Value, Failure> {
+    Ok(json!({"status": "ok", "collected_at": now()?, "windows": windows}))
+}
+
+fn emit_result(id: &str, owner: Option<&str>, result: Result<Value, Failure>) -> io::Result<()> {
+    emit_reply(id, owner, result.or_else(serde_json::to_value)?)
 }
 
 fn emit_reply(id: &str, owner: Option<&str>, mut reply: Value) -> io::Result<()> {
@@ -95,7 +89,7 @@ fn emit_reply(id: &str, owner: Option<&str>, mut reply: Value) -> io::Result<()>
 }
 
 enum Source {
-    Codex(codex::Logins),
+    Codex,
     Antigravity(PathBuf),
     Grok { program: PathBuf, home: PathBuf },
 }
@@ -108,11 +102,8 @@ async fn run(provider: &str, hidden: &HashSet<String>) -> io::Result<()> {
         return reports::query(provider, hidden).await;
     }
     let missing = || emit(&json!({"provider":provider, "profiles":[], "status":"missing_cli"}));
-    let (mut source, discovered) = if provider == "codex" {
-        (
-            Source::Codex(codex::Logins::default()),
-            profiles::discover(),
-        )
+    let (source, discovered) = if provider == "codex" {
+        (Source::Codex, profiles::discover())
     } else {
         let Some(home) = cli::home() else {
             return emit(&json!({"status":"discovery_failed"}));
@@ -137,32 +128,48 @@ async fn run(provider: &str, hidden: &HashSet<String>) -> io::Result<()> {
         return emit(&json!({"status": "discovery_failed"}));
     };
     if profiles.is_empty() {
-        if matches!(source, Source::Codex(_)) && codex::executable().is_err() {
+        if matches!(source, Source::Codex) && codex::executable().is_err() {
             return missing();
         }
         return emit(&json!({"provider": provider, "profiles": [], "status": "login_required"}));
     }
     emit(&json!({"provider": provider, "profiles": profiles}))?;
-    for profile in profiles.into_iter().filter(|p| !hidden.contains(&p.id)) {
-        if let Some(error) = profile.blocked {
-            emit_result::<()>(&profile.id, None, Err(error))?;
-            continue;
-        }
-        let result = match &mut source {
-            Source::Codex(logins) => {
-                let reply = match codex::collect(&profile, logins).await {
-                    Ok(reply) => reply,
-                    Err(error) => serde_json::to_value(error)?,
+    let source = Arc::new(source);
+    let jobs = profiles
+        .into_iter()
+        .filter(|p| !hidden.contains(&p.id))
+        .map(|mut profile| {
+            let source = Arc::clone(&source);
+            async move {
+                let mut owner = None;
+                let result = match (profile.blocked.take(), &*source) {
+                    (Some(error), _) => Err(error),
+                    (None, Source::Codex) => codex::collect(&profile, &mut owner).await,
+                    (None, Source::Antigravity(program)) => antigravity::collect(program, &profile)
+                        .await
+                        .and_then(|windows| balance(&windows)),
+                    (None, Source::Grok { program, home }) => {
+                        grok::collect(program, home, &profile)
+                            .await
+                            .and_then(|windows| balance(&windows))
+                    }
                 };
-                emit_reply(&profile.id, logins.current.as_deref(), reply)?;
-                continue;
+                (profile.id, owner, result)
             }
-            Source::Antigravity(program) => antigravity::collect(program, &profile).await,
-            Source::Grok { program, home } => grok::collect(program, home, &profile).await,
-        };
-        emit_result(&profile.id, None, result)?;
-    }
-    Ok(())
+        });
+    // The first successful profile keeps a login. Later copies of it are duplicates.
+    let mut logins = HashSet::new();
+    cli::ordered(jobs, |(id, owner, mut result)| {
+        if let Some(login) = &owner {
+            if logins.contains(login) {
+                result = Err(Failure::Duplicate);
+            } else if result.is_ok() {
+                logins.insert(login.clone());
+            }
+        }
+        emit_result(&id, owner.as_deref(), result)
+    })
+    .await
 }
 
 fn now() -> io::Result<u64> {

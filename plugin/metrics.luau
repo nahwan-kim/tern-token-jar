@@ -23,13 +23,21 @@ function metrics.digits(n: number): string
     return text
 end
 
+-- Eight significant digits without an exponent or binary rounding noise.
+function metrics.decimal(n: number): string
+    if n % 1 == 0 then return tostring(n) end
+    local places = math.clamp(7 - math.floor(math.log10(math.abs(n))), 2, 12)
+    local text = string.format("%." .. places .. "f", n):gsub("0+$", ""):gsub("%.$", "")
+    return if text == "-0" then "0" else text
+end
+
 function metrics.text(data: Counter): string?
     if data.reviews then return "리뷰 " .. tostring(data.reviews) .. "건" end
     local n = data.amount
     if not n then return nil end
     if data.unit == "tokens24" then return metrics.digits(n) .. " 토큰" end
     if data.unit == "usd30" then return if n > 0 and n < 0.01 then "<$0.01" else string.format("$%.2f", n) end
-    return tostring(n) .. " 크레딧"
+    return metrics.decimal(n) .. " 크레딧"
 end
 
 function metrics.rows(data: Counter, rows: { WidgetCardRow }): boolean

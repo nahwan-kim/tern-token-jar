@@ -3,9 +3,10 @@
 set -eu
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
-fixture=$root/crates/plugins/fixtures/token-jar
-mkdir -p "$fixture/plugin" "$fixture/bin" "$fixture/archive" "$root/crates/tern" "$root/home"
-cp plugin.toml "$fixture/"
+fixture=$root/token-jar
+mkdir -p "$fixture/plugin" "$fixture/bin" "$fixture/archive" "$root/home"
+# The stand-in host defines no settings block, so do not declare one.
+sed '/^\[\[blocks\]\]/,$d' plugin.toml > "$fixture/plugin.toml"
 cp plugin/window.luau "$fixture/plugin/"
 {
   echo 'local function module(tern)'
@@ -13,7 +14,7 @@ cp plugin/window.luau "$fixture/plugin/"
   echo 'end'
   cat checks/platform.luau
 } > "$fixture/plugin/host.luau"
-echo 'plugins fixtures' > "$root/check.txt"
+echo "plugins load $fixture" > "$root/check.txt"
 env -i HOME="$root/home" PATH=/usr/bin:/bin SHELL=/bin/sh STENCIL_LOG_DIR="$root/logs" \
-  STENCIL_FIXTURE_ROOT="$root/crates/tern" "$(command -v tern)" shot "$root/check.txt" --out "$root/out" --theme light
+  "$(command -v tern)" shot "$root/check.txt" --out "$root/out" --theme light
 test "$(cat "$fixture/result")" = passed

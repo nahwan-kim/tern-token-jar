@@ -1,7 +1,7 @@
 schema = 1
 id = "token-jar"
 name = "Token Jar for Tern"
-version = "0.1.7"
+version = "0.1.8"
 description = "CLI·기기 기록·선택한 공식 API에서 한도, 잔액, 토큰과 비용을 확인합니다."
 host = "plugin/host.luau"
 window = "plugin/window.luau"

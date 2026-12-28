@@ -11,14 +11,16 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const TIME_LIMIT: Duration = Duration::from_secs(3);
+// The deadline bounds the work and stays below the widget's 20 seconds. The counts only stop a
+// runaway tree: agents keep every session directory and append hundreds of megabytes a day.
+const TIME_LIMIT: Duration = Duration::from_secs(10);
 const MAX_LINE: usize = 16 * 1024 * 1024;
-const MAX_FILE: u64 = 64 * 1024 * 1024;
-const MAX_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_FILES: usize = 2048;
-const MAX_DIRS: usize = 512;
+const MAX_FILE: u64 = 1024 * 1024 * 1024;
+const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_FILES: usize = 16_384;
+const MAX_DIRS: usize = 65_536;
 const MAX_DEPTH: usize = 8;
-const MAX_LINES: usize = 250_000;
+const MAX_LINES: usize = 4_000_000;
 const MAX_PROFILES: usize = 64;
 const WINDOW: f64 = 86_400.0;
 const MAX_TOKEN: u64 = 9_007_199_254_740_991;

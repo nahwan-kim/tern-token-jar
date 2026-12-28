@@ -252,7 +252,7 @@ function quota.overview(state: State, rows: { WidgetCardRow })
         end
         local hasCredits = state.provider == "codex" or state.provider == "claude"
         local credits: { WidgetCardRow } = if hasCredits and current then creditRows(data) else {}
-        if data.topup_credits then table.insert(credits, { label = "충전 잔액", text = tostring(data.topup_credits) .. " 크레딧" }) end
+        if data.topup_credits then table.insert(credits, { label = "충전 잔액", text = metrics.decimal(data.topup_credits) .. " 크레딧" }) end
         local step = math.floor((27 - #credits) / 2)
         for first = 1, #data.windows, step do
             local last = math.min(first + step - 1, #data.windows)
